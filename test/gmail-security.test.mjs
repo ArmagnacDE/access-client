@@ -73,7 +73,8 @@ test('fields entfernt die Prüfgrundlage nicht; Prüfung vor dem Inhaltsabruf', 
 
 test('nur feste Lesepfade, kein ? im Pfad, keine Thread-Liste', async () => {
   const f = fake({ msgs: { m2: ['Label_7'] } });
-  for (const path of ['messages?labelIds=Label_7', 'threads', 'messages/m2#x', 'history', 'drafts', 'messages/m2/modify']) {
+  // history (ohne Zusatz) ist seit v1.9.0 zugelassen, nur als IDs (test/gmail-history.test.mjs); alles darunter nicht
+  for (const path of ['messages?labelIds=Label_7', 'threads', 'messages/m2#x', 'history/1', 'history?startHistoryId=1', 'drafts', 'messages/m2/modify']) {
     await assert.rejects(gmailGet({ ...A, path, fetchImpl: f.fetchImpl }), /nicht erlaubt|Versand/, path);
   }
 });

@@ -60,6 +60,13 @@ export * from 'access-client/gmail';
   Verlauf und Anhang werden vor dem Inhalt an From und Subject geprüft (Prüfabruf `format=metadata`). Grund: Gmail-Filter
   wirken nur auf neue Mails. Die Liste steht einmal in `src/security-mail.js` und speist auch die Filter der
   Einrichtung (`scripts/security-label.mjs`). `access-read`, `access-mail` und openclaw-tools setzen es.
+- **Änderungen ohne Inhalt (ab v1.9.0):** `gmailGet({ path: 'history', params: { startHistoryId, historyTypes?, labelId?,
+  maxResults?, pageToken?, fields? } })` liest Gmail `history.list` (Abgleich einer lokalen Kopie ohne Suche, Story S41
+  im Repo support). Der Wächter baut die Antwort neu aus `historyId`, `nextPageToken` und je Nachricht `id`, `threadId`,
+  `labelIds` (bzw. den `labelIds` einer Label-Änderung); alles andere fällt weg, auch was `fields` bestellt. Andere
+  Parameter oder ungültige Werte: Fehler vor dem Abruf; abweichende Antwort: Fehler; 404 (historyId abgelaufen) behält
+  den Status. Ohne Inhalt gibt es keine Label-Prüfung: IDs gesperrter Mails stehen in der Liste, ihr Inhalt bleibt hinter
+  `messages/<id>` und `threads/<id>` gesperrt. Wie `profile` und `labels` geht der Pfad auch ohne `configureGmailGuard`.
 - **Eine Ausnahme:** `readPortalCodeMails` liest Einmal-Codes für Portal-Logins, nur von Absendern aus
   `codeMailSenders` (Pflichtparameter des Aufrufers), nur aus den letzten 20 Minuten.
 - **Entwurf mit Profil-Prüfung:** `createCheckedDraft({ token, expectedMailbox, to, subject, html | text, attachments, cc, reply })`
@@ -382,6 +389,7 @@ mail-guard accept  --mailbox <adresse> --fingerprint "<abdruck>" [--state-dir <o
   `allowedScopes` (gemessen an der Token-Antwort, sonst per tokeninfo); neu `grantedScopesOf`, `assertScopesWithin`.
 - `op-vault`: das Präfix der zweiten Schreibweise ist Parameter (`schreibweisen(name, { prefix })`,
   `tresorSuche({ vaultGet, prefix })`); ohne Präfix gibt es nur die konfigurierte Schreibweise.
+- neu (v1.9.0) Lesepfad `history` im Gmail-Wächter (nur IDs und Labels, Abschnitt „Gmail-Wächter“).
 - neu (v1.8.0) Dienstkonto-Schlüssel als Wert (S40 „Google-Schlüssel ohne Datei“): `parseServiceAccountKey`, `key`
   in `getDelegatedToken` und `getServiceAccountToken`, `GOOGLE_SERVICE_ACCOUNT_KEY` in `getAccessToken`; in `op-read`
   `opDocumentGet`. Pfade und `GOOGLE_SERVICE_ACCOUNT_FILE` unverändert.

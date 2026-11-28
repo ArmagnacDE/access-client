@@ -51,7 +51,7 @@ test('history: Lesepfad erlaubt, Antwort nur IDs und Labels (keine Inhalte, auch
 
 test('history: leere Antwort und fields bleiben erlaubt; fields kann den Filter nicht umgehen', async () => {
   assert.deepEqual(await gmailGet({ ...A, path: 'history', params: { startHistoryId: '10' }, fetchImpl: fake({ historyId: '10' }).fetchImpl }), { historyId: '10' });
-  const r = await gmailGet({ ...A, path: 'history', params: { startHistoryId: '10', fields: 'history(messages(id,snippet)),historyId' }, fetchImpl: fake(BODY).fetchImpl });
+  const r = await gmailGet({ ...A, path: 'history', params: { startHistoryId: '10', fields: 'history(messages(id,snippet)),historyId,nextPageToken' }, fetchImpl: fake(BODY).fetchImpl });
   assert.ok(!/GEHEIM|snippet/.test(JSON.stringify(r)));
 });
 
@@ -112,7 +112,7 @@ test('Codex R1 B3: Typen und Listen streng (verschachtelt, Boolean, Objekt, Lüc
 test('Codex R1 Nice: Teilantwort wie mit fields der Support-App (nur messagesAdded/…/message(id,threadId)) geht durch', async () => {
   const body = { history: [{ messagesAdded: [{ message: { id: 'm1', threadId: 't1' } }] }, { labelsRemoved: [{ message: { id: 'm2', threadId: 't2' } }] }], historyId: '7' };
   // labelsRemoved ohne labelIds: fields kann sie weglassen; ohne labelIds kein Feld (nicht erfunden)
-  const r = await gmailGet({ ...A, path: 'history', params: { startHistoryId: '1', fields: 'history(messagesAdded/message(id,threadId)),historyId' }, fetchImpl: fake(body).fetchImpl });
+  const r = await gmailGet({ ...A, path: 'history', params: { startHistoryId: '1', fields: 'history(messagesAdded/message(id,threadId)),historyId,nextPageToken' }, fetchImpl: fake(body).fetchImpl });
   assert.deepEqual(r, { history: [{ messagesAdded: [{ message: { id: 'm1', threadId: 't1' } }] }, { labelsRemoved: [{ message: { id: 'm2', threadId: 't2' } }] }], historyId: '7' });
 });
 
@@ -134,4 +134,30 @@ test('Codex R1 Nice: gesperrte ID in history sichtbar, ihr Inhalt bleibt gesperr
   const h = await gmailGet({ ...A, path: 'history', params: { startHistoryId: '1' }, fetchImpl });
   assert.equal(h.history[0].messagesAdded[0].message.id, 'm9');
   await assert.rejects(gmailGet({ ...A, path: 'messages/m9', params: { format: 'full' }, fetchImpl }), /gesperrt/);
+});
+
+// --- reviewer S41 ------------------------------------------------------------------------------------------------------
+
+test('reviewer Nr. 1: fields ohne nextPageToken oder historyId abgelehnt (sonst still abgeschnittene Liste)', async () => {
+  const f = fake(BODY);
+  for (const fields of ['history,historyId', 'history,nextPageToken', 'history']) {
+    await assert.rejects(gmailGet({ ...A, path: 'history', params: { startHistoryId: '1', fields }, fetchImpl: f.fetchImpl }), /Parameter fields/, fields);
+  }
+  assert.equal(f.log.length, 0);
+});
+
+test('reviewer Nr. 3/4: 404 und 403 ohne Gmail-Text, scope bleibt; 200 ohne JSON = „Antwort unvollständig“', async () => {
+  await assert.rejects(gmailGet({ ...A, path: 'history', params: { startHistoryId: '1' }, fetchImpl: fake({ error: { message: 'Not found GEHEIM' } }, 404).fetchImpl }),
+    (e) => e.status === 404 && !/GEHEIM|Not found/.test(e.message));
+  await assert.rejects(gmailGet({ ...A, path: 'history', params: { startHistoryId: '1' }, fetchImpl: fake({ error: { message: 'Request had insufficient authentication scopes GEHEIM' } }, 403).fetchImpl }),
+    (e) => e.status === 403 && e.scope === true && !/GEHEIM|insufficient/.test(e.message));
+  const kaputt = async () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError('x'); } });
+  await assert.rejects(gmailGet({ ...A, path: 'history', params: { startHistoryId: '1' }, fetchImpl: kaputt }), /history\): Antwort unvollständig$/);
+});
+
+test('reviewer Nr. 4: ungültige labelIds an einer Nachricht → Fehler', async () => {
+  for (const labelIds of ['INBOX', ['IN BOX'], [1]]) {
+    const body = { history: [{ messagesAdded: [{ message: { id: 'm1', threadId: 't1', labelIds } }] }], historyId: '2' };
+    await assert.rejects(gmailGet({ ...A, path: 'history', params: { startHistoryId: '1' }, fetchImpl: fake(body).fetchImpl }), /labelIds ungültig/, JSON.stringify(labelIds));
+  }
 });

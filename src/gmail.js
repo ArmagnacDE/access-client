@@ -353,7 +353,9 @@ function historyParams(params) {
       : k === 'labelId' ? typeof v === 'string' && GMAIL_ID.test(x)
         : k === 'maxResults' ? /^\d{1,3}$/.test(x) && Number(x) >= 1 && Number(x) <= 500
           : k === 'pageToken' ? typeof v === 'string' && PAGE_TOKEN.test(x)
-            : k === 'fields' ? typeof v === 'string' && x.length <= 1000 && !/[\r\n]/.test(x)
+            // fields muss historyId und nextPageToken behalten (reviewer S41 Nr. 1: sonst sähe eine abgeschnittene Liste
+            // vollständig aus und der Aufrufer rückte über ungelesene Änderungen vor)
+            : k === 'fields' ? typeof v === 'string' && x.length <= 1000 && !/[\r\n]/.test(x) && x.includes('historyId') && x.includes('nextPageToken')
               : false);
     if (!ok) throw bad();
     out[k] = x;
@@ -368,7 +370,8 @@ async function historyGet(o) {
   } catch (e) {
     if (!(e instanceof GmailReadError)) throw e;
     if (e.status == null) throw e; // Netzfehler: rawGet nennt nur Code bzw. Name
-    throw new GmailReadError(`Gmail-Verlaufsliste (history): Gmail API ${Number(e.status) || 'Fehler'}`, { status: e.status, scope: e.scope });
+    if (!(Number(e.status) >= 400)) throw new GmailReadError('Gmail-Verlaufsliste (history): Antwort unvollständig', { status: e.status });
+    throw new GmailReadError(`Gmail-Verlaufsliste (history): Gmail API ${Number(e.status)}`, { status: e.status, scope: e.scope });
   }
 }
 const historyIdOf = (v) => (typeof v === 'string' ? v : Number.isSafeInteger(v) ? String(v) : null);

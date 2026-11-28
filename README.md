@@ -60,6 +60,20 @@ export * from 'access-client/gmail';
   Verlauf und Anhang werden vor dem Inhalt an From und Subject geprüft (Prüfabruf `format=metadata`). Grund: Gmail-Filter
   wirken nur auf neue Mails. Die Liste steht einmal in `src/security-mail.js` und speist auch die Filter der
   Einrichtung (`scripts/security-label.mjs`). `access-read`, `access-mail` und openclaw-tools setzen es.
+- **Verlaufsliste nur als IDs (ab v1.9.0):** `gmailGet({ path: 'history', params: { startHistoryId, historyTypes?,
+  maxResults?, pageToken? } })` liest `users.history.list` (Änderungen seit einer historyId). Der Wächter setzt
+  `fields` selbst (`HISTORY_FIELDS`: je Eintrag `id` und für `messagesAdded`, `messagesDeleted`, `labelsAdded`,
+  `labelsRemoved` nur `message(id,threadId)`, dazu `historyId`, `nextPageToken`) und baut die Antwort daraus neu auf:
+  `snippet`, `payload`, `labelIds`, `raw`, `headers` und alles Unbekannte fallen weg, auch wenn Google sie liefert.
+  Andere Parameter (`labelId`, `format`, `q`, …), andere `historyTypes`, `maxResults` über 500 und jeder Pfad unter
+  `history/` werden vor dem Abruf abgelehnt; eine kaputte Antwort (auch ein Eintrag ohne `id` oder eine unvollständige
+  Änderung) ist ein Fehler (`code` `GMAIL_HISTORY_INVALID`, Text beginnt mit `Gmail-Verlaufsliste (history): `), nie
+  „keine Änderung“. IDs und historyId kommen immer als Text. IDs gesperrter Mails sind kein Inhalt;
+  ihr Abruf (`messages/<id>`, `threads/<id>`) bleibt gesperrt. Nur mit konfiguriertem Wächter.
+- **Feste Fehlercodes (ab v1.9.0):** `GmailReadError.code` ist `GMAIL_PATH_NOT_ALLOWED` (Lesepfad nicht freigegeben)
+  bzw. `GMAIL_PARAM_NOT_ALLOWED` (Parameter oder Wert für `history` nicht freigegeben), beide mit `status === null` und
+  ohne Abruf; die Texte der Fehler bleiben wie bisher. Gmail-Fehler tragen weiter `status` (z. B. 404 für eine
+  abgelaufene historyId) und `code === null`.
 - **Eine Ausnahme:** `readPortalCodeMails` liest Einmal-Codes für Portal-Logins, nur von Absendern aus
   `codeMailSenders` (Pflichtparameter des Aufrufers), nur aus den letzten 20 Minuten.
 - **Entwurf mit Profil-Prüfung:** `createCheckedDraft({ token, expectedMailbox, to, subject, html | text, attachments, cc, reply })`
@@ -382,6 +396,9 @@ mail-guard accept  --mailbox <adresse> --fingerprint "<abdruck>" [--state-dir <o
   `allowedScopes` (gemessen an der Token-Antwort, sonst per tokeninfo); neu `grantedScopesOf`, `assertScopesWithin`.
 - `op-vault`: das Präfix der zweiten Schreibweise ist Parameter (`schreibweisen(name, { prefix })`,
   `tresorSuche({ vaultGet, prefix })`); ohne Präfix gibt es nur die konfigurierte Schreibweise.
+- neu (v1.9.0) Lesepfad `history` im Gmail-Wächter (S43 „access-client: Lesepfad history im Wächter“), nur IDs mit
+  erzwungenem `fields` (`HISTORY_FIELDS`); `GmailReadError.code` mit `GMAIL_PATH_NOT_ALLOWED`,
+  `GMAIL_PARAM_NOT_ALLOWED` und `GMAIL_HISTORY_INVALID`. Bisherige Sperren und Fehlertexte unverändert.
 - neu (v1.8.0) Dienstkonto-Schlüssel als Wert (S40 „Google-Schlüssel ohne Datei“): `parseServiceAccountKey`, `key`
   in `getDelegatedToken` und `getServiceAccountToken`, `GOOGLE_SERVICE_ACCOUNT_KEY` in `getAccessToken`; in `op-read`
   `opDocumentGet`. Pfade und `GOOGLE_SERVICE_ACCOUNT_FILE` unverändert.

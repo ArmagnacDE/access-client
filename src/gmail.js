@@ -291,15 +291,24 @@ export const GMAIL_READONLY = 'https://www.googleapis.com/auth/gmail.readonly';
 /** Scopes, mit denen Inhalte lesbar sind (gmail.metadata reicht nicht: keine Texte, keine Suche). */
 export const GMAIL_READ_SCOPES = Object.freeze([GMAIL_READONLY, 'https://www.googleapis.com/auth/gmail.modify', 'https://mail.google.com/']);
 
+/** Fester Fehlercode (GmailReadError.code): der Wächter lässt diesen Lesepfad nicht zu; kein Abruf erfolgt (ab v1.9.0). */
+export const GMAIL_PATH_NOT_ALLOWED = 'GMAIL_PATH_NOT_ALLOWED';
+/** Fester Fehlercode: ein Parameter oder Wert ist für diesen Lesepfad nicht freigegeben; kein Abruf erfolgt (ab v1.9.0). */
+export const GMAIL_PARAM_NOT_ALLOWED = 'GMAIL_PARAM_NOT_ALLOWED';
+/** Fester Fehlercode: die Verlaufsliste (history) hat eine unerwartete Form; nichts davon zurückgegeben (ab v1.9.0). */
+export const GMAIL_HISTORY_INVALID = 'GMAIL_HISTORY_INVALID';
+
 export class GmailReadError extends Error {
-  constructor(message, { status = null, scope = false } = {}) { super(message); this.status = status; this.scope = scope; }
+  constructor(message, { status = null, scope = false, code = null } = {}) { super(message); this.status = status; this.scope = scope; this.code = code; }
 }
 
 // ---------------------------------------------------------------------------------------------
 // Sicherheitsmails gesperrt. Mails mit dem konfigurierten Sperr-Label (Passwort-Reset, Login-Codes, 2FA; gesetzt von
 // einem Gmail-Filter im Postfach) liest kein Lesepfad dieses Moduls:
-// - nur feste Lesepfade (profile, labels, messages, messages/<id>, messages/<id>/attachments/<id>, threads/<id>),
-//   nichts mit ?/# im Pfad; die Thread-Liste (sie trägt Auszüge) gibt es nicht;
+// - nur feste Lesepfade (profile, labels, messages, messages/<id>, messages/<id>/attachments/<id>, threads/<id>,
+//   ab v1.9.0 history), nichts mit ?/# im Pfad; die Thread-Liste (sie trägt Auszüge) gibt es nicht;
+// - history (users.history.list) nur als reine IDs: feste Parameter, `fields` vom Wächter erzwungen, die Antwort neu
+//   aufgebaut (siehe historyList); IDs gesperrter Mails sind kein Inhalt, deren Abruf bleibt gesperrt;
 // - VOR jedem Inhaltsabruf prüft ein eigener Abruf mit format=minimal die Labels der Mail bzw. aller Mails des
 //   Verlaufs (vom Aufrufer nicht beschränkbar, `fields` wirkt dort nicht); fehlen die Labels in der Antwort: Fehler;
 // - jede Suche bekommt `-label:<name>` (Anfrage geklammert); die Liste trägt nur IDs, deren Inhalt wieder geprüft wird;
@@ -315,7 +324,7 @@ const BLOCKED_TTL_MS = 60_000;
 export const labelKey = (n) => String(n ?? '').trim().toLowerCase().replace(/\s+/g, '-');
 const blockedCache = new WeakMap(); // fetchImpl → Map(`${mailbox}\0${token}` → { ids, until })
 const warnedMissing = new Set();
-const READ_PATH = /^(profile|labels|messages|messages\/[A-Za-z0-9_-]+|messages\/[A-Za-z0-9_-]+\/attachments\/[A-Za-z0-9_-]+|threads\/[A-Za-z0-9_-]+)$/;
+const READ_PATH = /^(profile|labels|history|messages|messages\/[A-Za-z0-9_-]+|messages\/[A-Za-z0-9_-]+\/attachments\/[A-Za-z0-9_-]+|threads\/[A-Za-z0-9_-]+)$/;
 const MISSING_TTL_MS = 20_000; // „Label fehlt“ nur kurz merken (spart Abrufe, ein neues Label wirkt nach höchstens 20 s)
 
 /** Suchanfrage mit unausgeglichenen Klammern oder Anführungszeichen könnte den Ausschluss aus der Klammer lösen. */
@@ -424,8 +433,9 @@ export async function gmailGet({ token, mailbox, path, params = {}, fetchImpl = 
   assertNoSend(path);
   assertNoSend(mailbox);
   const p = String(path);
-  if (!READ_PATH.test(p)) throw new GmailReadError(`Gmail: Lesepfad ${p.replace(/[^A-Za-z0-9/_-]/g, '').slice(0, 60)} nicht erlaubt`);
-  if (p === 'labels' || p === 'profile') return rawGet({ token, mailbox, path, params, fetchImpl, timeoutMs });
+  if (!READ_PATH.test(p)) throw new GmailReadError(`Gmail: Lesepfad ${p.replace(/[^A-Za-z0-9/_-]/g, '').slice(0, 60)} nicht erlaubt`, { code: GMAIL_PATH_NOT_ALLOWED });
+  if (p === 'labels' || p === 'profile') return rawGet({ token, mailbox, path: p, params, fetchImpl, timeoutMs });
+  if (p === 'history') return historyList({ token, mailbox, params, fetchImpl, timeoutMs });
   let state = await labelState({ token, mailbox, fetchImpl, timeoutMs });
   if (p === 'messages') {
     assertBalancedQuery(params.q);
@@ -443,6 +453,105 @@ export async function gmailGet({ token, mailbox, path, params = {}, fetchImpl = 
     checkContent(j, what);
   }
   return j;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Verlaufsliste (users.history.list, ab v1.9.0, S43): Änderungen seit einer historyId, NUR als IDs. Grund: Ein
+// Teilabgleich (Support-App, S41) soll nachträglich gesperrte oder gelöschte Verläufe sofort bemerken, ohne Suche.
+// - Parameter fest: startHistoryId (Pflicht, Zahl), historyTypes (nur die vier Arten unten), maxResults (1–500),
+//   pageToken; alles andere (labelId, format, q, alt, key, …) wird vor jedem Abruf abgelehnt (GMAIL_PARAM_NOT_ALLOWED);
+// - `fields` setzt der Wächter selbst (HISTORY_FIELDS), ein Wert des Aufrufers zählt nicht;
+// - die Antwort wird neu aufgebaut: je Eintrag seine id und je Art nur message.id und message.threadId, dazu historyId
+//   und nextPageToken. snippet, payload, labelIds, raw, headers und alles Unbekannte fallen weg, auch wenn Google sie
+//   trotz `fields` liefert. Eine kaputte Antwort ist ein Fehler, nie „keine Änderung“ (sonst rückte ein Abgleich die
+//   historyId über Änderungen hinweg vor);
+// - IDs gesperrter Mails sind kein Inhalt (sie stehen auch in der Suche nicht als Inhalt); messages/<id> und
+//   threads/<id> prüfen beim Abruf wie bisher;
+// - wie die Inhaltspfade nur mit konfiguriertem Wächter (fail-closed).
+const HISTORY_KINDS = Object.freeze(['messagesAdded', 'messagesDeleted', 'labelsAdded', 'labelsRemoved']);
+const HISTORY_TYPES = new Set(['messageAdded', 'messageDeleted', 'labelAdded', 'labelRemoved']);
+/** `fields` für history.list, vom Wächter erzwungen: nur IDs. */
+export const HISTORY_FIELDS = `history(id,${HISTORY_KINDS.map((k) => `${k}/message(id,threadId)`).join(',')}),historyId,nextPageToken`;
+const HISTORY_ID_RE = /^\d{1,30}$/;
+const GMAIL_ID_RE = /^[A-Za-z0-9_-]{1,200}$/;
+const PAGE_TOKEN_RE = /^[A-Za-z0-9_.~+/=-]{1,512}$/;
+const HISTORY_PARAMS = new Set(['startHistoryId', 'historyTypes', 'maxResults', 'pageToken', 'fields']);
+
+const paramError = (detail) => new GmailReadError(`Gmail: Parameter für history nicht erlaubt (${detail})`, { code: GMAIL_PARAM_NOT_ALLOWED });
+const idOf = (v) => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? String(v) : typeof v === 'string' ? v : null);
+
+function historyParams(params) {
+  if (!params || typeof params !== 'object' || Array.isArray(params)) throw paramError('kein Objekt');
+  const out = {};
+  for (const [k, v] of Object.entries(params)) {
+    if (!HISTORY_PARAMS.has(k)) throw paramError(k.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) || '?');
+    if (v == null || k === 'fields') continue; // fields setzt der Wächter
+    if (k === 'historyTypes') {
+      // dichte Kopie zuerst: some() überspränge Löcher eines Arrays (new Array(1)), der Abruf hängte dann „undefined“ an
+      const list = Array.isArray(v) ? Array.from(v) : [v];
+      if (!list.length || list.some((t) => typeof t !== 'string' || !HISTORY_TYPES.has(t))) throw paramError('historyTypes');
+      out.historyTypes = list;
+      continue;
+    }
+    if (Array.isArray(v)) throw paramError(`${k} mehrfach`);
+    if (k === 'startHistoryId') {
+      const s = idOf(v);
+      if (s === null || !HISTORY_ID_RE.test(s)) throw paramError('startHistoryId');
+      out.startHistoryId = s;
+    } else if (k === 'maxResults') {
+      const s = typeof v === 'number' ? String(v) : typeof v === 'string' ? v : '';
+      if (!/^\d{1,3}$/.test(s) || Number(s) < 1 || Number(s) > 500) throw paramError('maxResults');
+      out.maxResults = String(Number(s));
+    } else if (k === 'pageToken') {
+      if (typeof v !== 'string' || !PAGE_TOKEN_RE.test(v)) throw paramError('pageToken');
+      out.pageToken = v;
+    }
+  }
+  if (!out.startHistoryId) throw paramError('startHistoryId fehlt');
+  out.fields = HISTORY_FIELDS;
+  return out;
+}
+
+/** Baut die Antwort von history.list aus den erlaubten IDs neu auf; jede Abweichung im Aufbau ist ein Fehler. */
+function historyOnlyIds(j) {
+  const kaputt = (was) => new GmailReadError(`Gmail-Verlaufsliste (history): ${was}`, { code: GMAIL_HISTORY_INVALID });
+  const hid = idOf(j.historyId);
+  if (hid === null || !HISTORY_ID_RE.test(hid)) throw kaputt('ohne historyId');
+  const out = {};
+  if (j.history !== undefined) {
+    if (!Array.isArray(j.history)) throw kaputt('ohne Liste');
+    out.history = j.history.map((h) => {
+      if (!h || typeof h !== 'object' || Array.isArray(h)) throw kaputt('Eintrag ungültig');
+      // Jeder Eintrag trägt seine id (Gmail: Pflichtfeld). Ein Eintrag ohne eine der vier Arten ist kein Fehler: Er
+      // betrifft nichts Angefragtes (die Feldmaske lässt nur diese vier durch); eine vorhandene Art muss vollständig sein.
+      const id = idOf(h.id);
+      if (id === null || !HISTORY_ID_RE.test(id)) throw kaputt('Eintrag ohne gültige id');
+      const e = { id };
+      for (const kind of HISTORY_KINDS) {
+        if (h[kind] === undefined) continue;
+        if (!Array.isArray(h[kind])) throw kaputt('Eintrag ohne Liste');
+        e[kind] = h[kind].map((x) => {
+          const id = x?.message?.id;
+          const threadId = x?.message?.threadId;
+          if (typeof id !== 'string' || typeof threadId !== 'string' || !GMAIL_ID_RE.test(id) || !GMAIL_ID_RE.test(threadId)) throw kaputt('Eintrag ohne gültige id/threadId');
+          return { message: { id, threadId } };
+        });
+      }
+      return e;
+    });
+  }
+  out.historyId = hid;
+  if (j.nextPageToken !== undefined) {
+    if (typeof j.nextPageToken !== 'string' || !PAGE_TOKEN_RE.test(j.nextPageToken)) throw kaputt('Seitentoken ungültig');
+    out.nextPageToken = j.nextPageToken;
+  }
+  return out;
+}
+
+async function historyList({ token, mailbox, params, fetchImpl, timeoutMs }) {
+  blockedLabel(); // fail-closed wie die Inhaltspfade
+  const q = historyParams(params);
+  return historyOnlyIds(await rawGet({ token, mailbox, path: 'history', params: q, fetchImpl, timeoutMs }));
 }
 
 // ---------------------------------------------------------------------------------------------

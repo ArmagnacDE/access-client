@@ -5,7 +5,7 @@
 // Alle Daten erfunden.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { configureGmailGuard, gmailGet, getMessage, GmailBlockedError, GmailReadError, GMAIL_PATH_NOT_ALLOWED, GMAIL_PARAM_NOT_ALLOWED, HISTORY_FIELDS } from '../src/gmail.js';
+import { configureGmailGuard, gmailGet, getMessage, GmailBlockedError, GmailReadError, GMAIL_PATH_NOT_ALLOWED, GMAIL_PARAM_NOT_ALLOWED, GMAIL_HISTORY_INVALID, HISTORY_FIELDS } from '../src/gmail.js';
 
 configureGmailGuard({ blockedLabel: 'agent-no-read' });
 const A = { token: 'tok', mailbox: 'me' };
@@ -72,7 +72,9 @@ test('history: Antwort mit eingeschmuggeltem Inhalt kommt nur mit IDs heraus', a
   const nurId = fake({ history: { history: [{ id: '7', messages: [{ id: 'm9', threadId: 't9', snippet: 'GEHEIM' }] }], historyId: '8' } });
   assert.deepEqual(await gmailGet({ ...A, path: 'history', params: { startHistoryId: '6' }, fetchImpl: nurId.fetchImpl }), { history: [{ id: '7' }], historyId: '8' });
   const leer = fake({ history: { historyId: 300 } });
-  assert.deepEqual(await gmailGet({ ...A, path: 'history', params: { startHistoryId: '200' }, fetchImpl: leer.fetchImpl }), { historyId: 300 });
+  assert.deepEqual(await gmailGet({ ...A, path: 'history', params: { startHistoryId: '200' }, fetchImpl: leer.fetchImpl }), { historyId: '300' }, 'IDs immer als Text');
+  const zahl = fake({ history: { history: [{ id: 7, messagesAdded: [{ message: { id: 'm1', threadId: 't1' } }] }], historyId: 8 } });
+  assert.deepEqual(await gmailGet({ ...A, path: 'history', params: { startHistoryId: '6' }, fetchImpl: zahl.fetchImpl }), { history: [{ id: '7', messagesAdded: [{ message: { id: 'm1', threadId: 't1' } }] }], historyId: '8' });
 });
 
 test('history: IDs gesperrter Mails sind kein Inhalt; deren Abruf bleibt gesperrt', async () => {
@@ -110,7 +112,7 @@ test('history: andere Parameter und ungültige Werte gesperrt, vor jedem Abruf',
     { startHistoryId: '1', historyTypes: [['messageAdded']] }, { startHistoryId: '1', historyTypes: 'messageAdded,messageDeleted' },
     { startHistoryId: '100%26fields%3D*' }, { startHistoryId: '1', 'label%49d': 'x' },
     JSON.parse('{"startHistoryId":"1","__proto__":{"labelId":"Label_7"}}'),
-    new URLSearchParams('startHistoryId=1&labelId=Label_7'),
+    new URLSearchParams('startHistoryId=1&labelId=Label_7'), { startHistoryId: new String('1') }, // eslint-disable-line no-new-wrappers
   ];
   for (const params of bad) {
     await assert.rejects(gmailGet({ ...A, path: 'history', params, fetchImpl: f.fetchImpl }),
@@ -145,6 +147,9 @@ test('history: kaputte Antwort → Fehler (fail-closed), nie „keine Änderung�
   ];
   for (const history of bad) {
     const f = fake({ history });
-    await assert.rejects(gmailGet({ ...A, path: 'history', params: { startHistoryId: '1' }, fetchImpl: f.fetchImpl }), (e) => e instanceof GmailReadError && e.code == null, JSON.stringify(history));
+    // fester Code (reviewer S43): die Support-App erkennt eine kaputte Liste daran und fällt auf die Suche zurück; Präfix
+    // wie in access-client#12, damit eine App, die noch am Text prüft, ihn ebenso erkennt
+    await assert.rejects(gmailGet({ ...A, path: 'history', params: { startHistoryId: '1' }, fetchImpl: f.fetchImpl }),
+      (e) => e instanceof GmailReadError && e.code === GMAIL_HISTORY_INVALID && e.status == null && /^Gmail-Verlaufsliste \(history\): /.test(e.message), JSON.stringify(history));
   }
 });

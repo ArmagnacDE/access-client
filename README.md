@@ -67,7 +67,8 @@ export * from 'access-client/gmail';
   `snippet`, `payload`, `labelIds`, `raw`, `headers` und alles Unbekannte fallen weg, auch wenn Google sie liefert.
   Andere Parameter (`labelId`, `format`, `q`, …), andere `historyTypes`, `maxResults` über 500 und jeder Pfad unter
   `history/` werden vor dem Abruf abgelehnt; eine kaputte Antwort (auch ein Eintrag ohne `id` oder eine unvollständige
-  Änderung) ist ein Fehler, nie „keine Änderung“. IDs gesperrter Mails sind kein Inhalt;
+  Änderung) ist ein Fehler (`code` `GMAIL_HISTORY_INVALID`, Text beginnt mit `Gmail-Verlaufsliste (history): `), nie
+  „keine Änderung“. IDs und historyId kommen immer als Text. IDs gesperrter Mails sind kein Inhalt;
   ihr Abruf (`messages/<id>`, `threads/<id>`) bleibt gesperrt. Nur mit konfiguriertem Wächter.
 - **Feste Fehlercodes (ab v1.9.0):** `GmailReadError.code` ist `GMAIL_PATH_NOT_ALLOWED` (Lesepfad nicht freigegeben)
   bzw. `GMAIL_PARAM_NOT_ALLOWED` (Parameter oder Wert für `history` nicht freigegeben), beide mit `status === null` und
@@ -396,8 +397,8 @@ mail-guard accept  --mailbox <adresse> --fingerprint "<abdruck>" [--state-dir <o
 - `op-vault`: das Präfix der zweiten Schreibweise ist Parameter (`schreibweisen(name, { prefix })`,
   `tresorSuche({ vaultGet, prefix })`); ohne Präfix gibt es nur die konfigurierte Schreibweise.
 - neu (v1.9.0) Lesepfad `history` im Gmail-Wächter (S43 „access-client: Lesepfad history im Wächter“), nur IDs mit
-  erzwungenem `fields` (`HISTORY_FIELDS`); `GmailReadError.code` mit `GMAIL_PATH_NOT_ALLOWED` und
-  `GMAIL_PARAM_NOT_ALLOWED`. Bisherige Sperren und Fehlertexte unverändert.
+  erzwungenem `fields` (`HISTORY_FIELDS`); `GmailReadError.code` mit `GMAIL_PATH_NOT_ALLOWED`,
+  `GMAIL_PARAM_NOT_ALLOWED` und `GMAIL_HISTORY_INVALID`. Bisherige Sperren und Fehlertexte unverändert.
 - neu (v1.8.0) Dienstkonto-Schlüssel als Wert (S40 „Google-Schlüssel ohne Datei“): `parseServiceAccountKey`, `key`
   in `getDelegatedToken` und `getServiceAccountToken`, `GOOGLE_SERVICE_ACCOUNT_KEY` in `getAccessToken`; in `op-read`
   `opDocumentGet`. Pfade und `GOOGLE_SERVICE_ACCOUNT_FILE` unverändert.

@@ -295,6 +295,8 @@ export const GMAIL_READ_SCOPES = Object.freeze([GMAIL_READONLY, 'https://www.goo
 export const GMAIL_PATH_NOT_ALLOWED = 'GMAIL_PATH_NOT_ALLOWED';
 /** Fester Fehlercode: ein Parameter oder Wert ist für diesen Lesepfad nicht freigegeben; kein Abruf erfolgt (ab v1.9.0). */
 export const GMAIL_PARAM_NOT_ALLOWED = 'GMAIL_PARAM_NOT_ALLOWED';
+/** Fester Fehlercode: die Verlaufsliste (history) hat eine unerwartete Form; nichts davon zurückgegeben (ab v1.9.0). */
+export const GMAIL_HISTORY_INVALID = 'GMAIL_HISTORY_INVALID';
 
 export class GmailReadError extends Error {
   constructor(message, { status = null, scope = false, code = null } = {}) { super(message); this.status = status; this.scope = scope; this.code = code; }
@@ -432,7 +434,7 @@ export async function gmailGet({ token, mailbox, path, params = {}, fetchImpl = 
   assertNoSend(mailbox);
   const p = String(path);
   if (!READ_PATH.test(p)) throw new GmailReadError(`Gmail: Lesepfad ${p.replace(/[^A-Za-z0-9/_-]/g, '').slice(0, 60)} nicht erlaubt`, { code: GMAIL_PATH_NOT_ALLOWED });
-  if (p === 'labels' || p === 'profile') return rawGet({ token, mailbox, path, params, fetchImpl, timeoutMs });
+  if (p === 'labels' || p === 'profile') return rawGet({ token, mailbox, path: p, params, fetchImpl, timeoutMs });
   if (p === 'history') return historyList({ token, mailbox, params, fetchImpl, timeoutMs });
   let state = await labelState({ token, mailbox, fetchImpl, timeoutMs });
   if (p === 'messages') {
@@ -512,7 +514,7 @@ function historyParams(params) {
 
 /** Baut die Antwort von history.list aus den erlaubten IDs neu auf; jede Abweichung im Aufbau ist ein Fehler. */
 function historyOnlyIds(j) {
-  const kaputt = (was) => new GmailReadError(`Gmail-Verlaufsliste: ${was}`);
+  const kaputt = (was) => new GmailReadError(`Gmail-Verlaufsliste (history): ${was}`, { code: GMAIL_HISTORY_INVALID });
   const hid = idOf(j.historyId);
   if (hid === null || !HISTORY_ID_RE.test(hid)) throw kaputt('ohne historyId');
   const out = {};
@@ -524,7 +526,7 @@ function historyOnlyIds(j) {
       // betrifft nichts Angefragtes (die Feldmaske lässt nur diese vier durch); eine vorhandene Art muss vollständig sein.
       const id = idOf(h.id);
       if (id === null || !HISTORY_ID_RE.test(id)) throw kaputt('Eintrag ohne gültige id');
-      const e = { id: h.id };
+      const e = { id };
       for (const kind of HISTORY_KINDS) {
         if (h[kind] === undefined) continue;
         if (!Array.isArray(h[kind])) throw kaputt('Eintrag ohne Liste');
@@ -538,7 +540,7 @@ function historyOnlyIds(j) {
       return e;
     });
   }
-  out.historyId = j.historyId;
+  out.historyId = hid;
   if (j.nextPageToken !== undefined) {
     if (typeof j.nextPageToken !== 'string' || !PAGE_TOKEN_RE.test(j.nextPageToken)) throw kaputt('Seitentoken ungültig');
     out.nextPageToken = j.nextPageToken;

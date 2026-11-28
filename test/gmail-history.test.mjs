@@ -68,6 +68,9 @@ test('history: Antwort mit eingeschmuggeltem Inhalt kommt nur mit IDs heraus', a
   });
   assert.ok(!/GEHEIM|snippet|payload|labelIds|raw|headers/.test(JSON.stringify(j)));
   // ohne Änderungen lässt Gmail history weg; ohne weitere Seite nextPageToken
+  // Eintrag ohne eine der vier Arten betrifft nichts Angefragtes: bleibt mit seiner id stehen
+  const nurId = fake({ history: { history: [{ id: '7', messages: [{ id: 'm9', threadId: 't9', snippet: 'GEHEIM' }] }], historyId: '8' } });
+  assert.deepEqual(await gmailGet({ ...A, path: 'history', params: { startHistoryId: '6' }, fetchImpl: nurId.fetchImpl }), { history: [{ id: '7' }], historyId: '8' });
   const leer = fake({ history: { historyId: 300 } });
   assert.deepEqual(await gmailGet({ ...A, path: 'history', params: { startHistoryId: '200' }, fetchImpl: leer.fetchImpl }), { historyId: 300 });
 });
@@ -102,6 +105,12 @@ test('history: andere Parameter und ungültige Werte gesperrt, vor jedem Abruf',
     { startHistoryId: '1', historyTypes: 'messageRead' }, { startHistoryId: '1', historyTypes: ['messageAdded', 'x'] }, { startHistoryId: '1', historyTypes: [] },
     { startHistoryId: '1', maxResults: 501 }, { startHistoryId: '1', maxResults: 0 }, { startHistoryId: '1', maxResults: '5x' }, { startHistoryId: '1', maxResults: 1.5 },
     { startHistoryId: '1', pageToken: 'a&b=c' }, { startHistoryId: '1', pageToken: '' }, { startHistoryId: '1', pageToken: ['1', '2'] },
+    // Codex S43: Array mit Löchern, verschachtelt, Komma-Liste, kodiert, eigener __proto__-Schlüssel, URLSearchParams
+    { startHistoryId: '1', historyTypes: new Array(1) }, { startHistoryId: '1', historyTypes: ['messageAdded', , 'labelAdded'] }, // eslint-disable-line no-sparse-arrays
+    { startHistoryId: '1', historyTypes: [['messageAdded']] }, { startHistoryId: '1', historyTypes: 'messageAdded,messageDeleted' },
+    { startHistoryId: '100%26fields%3D*' }, { startHistoryId: '1', 'label%49d': 'x' },
+    JSON.parse('{"startHistoryId":"1","__proto__":{"labelId":"Label_7"}}'),
+    new URLSearchParams('startHistoryId=1&labelId=Label_7'),
   ];
   for (const params of bad) {
     await assert.rejects(gmailGet({ ...A, path: 'history', params, fetchImpl: f.fetchImpl }),
@@ -127,6 +136,8 @@ test('history: kaputte Antwort → Fehler (fail-closed), nie „keine Änderung�
     { history: [{ id: '1', messagesAdded: [{ message: { id: 'm1', threadId: '../x' } }] }], historyId: '5' },
     { history: [{ id: '1', labelsRemoved: [{}] }], historyId: '5' },
     { history: [{ id: { x: 1 }, messagesAdded: [] }], historyId: '5' },
+    { history: [{}], historyId: '5' },                                                     // Codex S43: Eintrag ohne id
+    { history: [{ messagesAdded: [{ message: { id: 'm1', threadId: 't1' } }] }], historyId: '5' },
     { history: [], historyId: 'abc' },
     { history: [] },
     { history: [], historyId: '5', nextPageToken: 7 },

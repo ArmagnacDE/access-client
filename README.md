@@ -66,12 +66,13 @@ export * from 'access-client/gmail';
   `labelsRemoved` nur `message(id,threadId)`, dazu `historyId`, `nextPageToken`) und baut die Antwort daraus neu auf:
   `snippet`, `payload`, `labelIds`, `raw`, `headers` und alles Unbekannte fallen weg, auch wenn Google sie liefert.
   Andere Parameter (`labelId`, `format`, `q`, …), andere `historyTypes`, `maxResults` über 500 und jeder Pfad unter
-  `history/` werden vor dem Abruf abgelehnt; eine kaputte Antwort ist ein Fehler. IDs gesperrter Mails sind kein Inhalt;
+  `history/` werden vor dem Abruf abgelehnt; eine kaputte Antwort (auch ein Eintrag ohne `id` oder eine unvollständige
+  Änderung) ist ein Fehler, nie „keine Änderung“. IDs gesperrter Mails sind kein Inhalt;
   ihr Abruf (`messages/<id>`, `threads/<id>`) bleibt gesperrt. Nur mit konfiguriertem Wächter.
 - **Feste Fehlercodes (ab v1.9.0):** `GmailReadError.code` ist `GMAIL_PATH_NOT_ALLOWED` (Lesepfad nicht freigegeben)
-  bzw. `GMAIL_PARAM_NOT_ALLOWED` (Parameter oder Wert für den Pfad nicht freigegeben), beide ohne `status` und ohne
-  Abruf; die Texte der Fehler bleiben wie bisher. Gmail-Fehler tragen weiter `status` (z. B. 404 für eine abgelaufene
-  historyId) und keinen `code`.
+  bzw. `GMAIL_PARAM_NOT_ALLOWED` (Parameter oder Wert für `history` nicht freigegeben), beide mit `status === null` und
+  ohne Abruf; die Texte der Fehler bleiben wie bisher. Gmail-Fehler tragen weiter `status` (z. B. 404 für eine
+  abgelaufene historyId) und `code === null`.
 - **Eine Ausnahme:** `readPortalCodeMails` liest Einmal-Codes für Portal-Logins, nur von Absendern aus
   `codeMailSenders` (Pflichtparameter des Aufrufers), nur aus den letzten 20 Minuten.
 - **Entwurf mit Profil-Prüfung:** `createCheckedDraft({ token, expectedMailbox, to, subject, html | text, attachments, cc, reply })`

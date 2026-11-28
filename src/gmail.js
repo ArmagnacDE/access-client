@@ -485,9 +485,10 @@ function historyParams(params) {
     if (!HISTORY_PARAMS.has(k)) throw paramError(k.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) || '?');
     if (v == null || k === 'fields') continue; // fields setzt der Wächter
     if (k === 'historyTypes') {
-      const list = Array.isArray(v) ? v : [v];
+      // dichte Kopie zuerst: some() überspränge Löcher eines Arrays (new Array(1)), der Abruf hängte dann „undefined“ an
+      const list = Array.isArray(v) ? Array.from(v) : [v];
       if (!list.length || list.some((t) => typeof t !== 'string' || !HISTORY_TYPES.has(t))) throw paramError('historyTypes');
-      out.historyTypes = [...list];
+      out.historyTypes = list;
       continue;
     }
     if (Array.isArray(v)) throw paramError(`${k} mehrfach`);
@@ -519,12 +520,11 @@ function historyOnlyIds(j) {
     if (!Array.isArray(j.history)) throw kaputt('ohne Liste');
     out.history = j.history.map((h) => {
       if (!h || typeof h !== 'object' || Array.isArray(h)) throw kaputt('Eintrag ungültig');
-      const e = {};
-      if (h.id !== undefined) {
-        const id = idOf(h.id);
-        if (id === null || !HISTORY_ID_RE.test(id)) throw kaputt('Eintrag mit ungültiger id');
-        e.id = h.id;
-      }
+      // Jeder Eintrag trägt seine id (Gmail: Pflichtfeld). Ein Eintrag ohne eine der vier Arten ist kein Fehler: Er
+      // betrifft nichts Angefragtes (die Feldmaske lässt nur diese vier durch); eine vorhandene Art muss vollständig sein.
+      const id = idOf(h.id);
+      if (id === null || !HISTORY_ID_RE.test(id)) throw kaputt('Eintrag ohne gültige id');
+      const e = { id: h.id };
       for (const kind of HISTORY_KINDS) {
         if (h[kind] === undefined) continue;
         if (!Array.isArray(h[kind])) throw kaputt('Eintrag ohne Liste');

@@ -81,3 +81,57 @@ test('history: nur genau dieser Pfad (kein Unterpfad, kein ? oder #)', async () 
   }
   assert.equal(f.log.length, 0);
 });
+
+// --- Codex R1 ----------------------------------------------------------------------------------------------------------
+
+test('Codex R1 B1: Fehlertext von Gmail (kann Betreff tragen) kommt nie heraus, Status bleibt', async () => {
+  const f = fake({ error: { message: 'Invalid: Subject GEHEIM Authorization: Bearer abc' } }, 400);
+  await assert.rejects(gmailGet({ ...A, path: 'history', params: { startHistoryId: '1' }, fetchImpl: f.fetchImpl }),
+    (e) => e instanceof GmailReadError && e.status === 400 && !/GEHEIM|Bearer|Invalid/.test(e.message) && /history/.test(e.message));
+});
+
+test('Codex R1 B2: Seitentoken der Antwort nur wie ein gültiger Eingabe-Token', async () => {
+  for (const nextPageToken of ['Subject: GEHEIM\nAuthorization: x', 'a b', 'x'.repeat(513), 5]) {
+    await assert.rejects(gmailGet({ ...A, path: 'history', params: { startHistoryId: '1' }, fetchImpl: fake({ historyId: '2', nextPageToken }).fetchImpl }), GmailReadError, String(nextPageToken));
+  }
+});
+
+test('Codex R1 B3: Typen und Listen streng (verschachtelt, Boolean, Objekt, Lücken, maxResults > 500)', async () => {
+  const f = fake(BODY);
+  const holes = new Array(1);
+  for (const params of [{ startHistoryId: [['10']] }, { startHistoryId: '10', labelId: true }, { startHistoryId: '10', fields: {} },
+    { startHistoryId: '10', historyTypes: holes }, { startHistoryId: '10', historyTypes: [] }, { startHistoryId: '10', maxResults: 999 },
+    { startHistoryId: '10', maxResults: 0 }, { startHistoryId: true }, { startHistoryId: 1.5 }, { startHistoryId: '10', fields: 'a\nb' }]) {
+    await assert.rejects(gmailGet({ ...A, path: 'history', params, fetchImpl: f.fetchImpl }), (e) => e instanceof GmailReadError && /history/.test(e.message), String(Object.values(params)));
+  }
+  assert.equal(f.log.length, 0);
+  await gmailGet({ ...A, path: 'history', params: { startHistoryId: 10, maxResults: 500 }, fetchImpl: f.fetchImpl });
+  assert.equal(new URL(f.log[0]).searchParams.get('startHistoryId'), '10');
+});
+
+test('Codex R1 Nice: Teilantwort wie mit fields der Support-App (nur messagesAdded/…/message(id,threadId)) geht durch', async () => {
+  const body = { history: [{ messagesAdded: [{ message: { id: 'm1', threadId: 't1' } }] }, { labelsRemoved: [{ message: { id: 'm2', threadId: 't2' } }] }], historyId: '7' };
+  // labelsRemoved ohne labelIds: fields kann sie weglassen; ohne labelIds kein Feld (nicht erfunden)
+  const r = await gmailGet({ ...A, path: 'history', params: { startHistoryId: '1', fields: 'history(messagesAdded/message(id,threadId)),historyId' }, fetchImpl: fake(body).fetchImpl });
+  assert.deepEqual(r, { history: [{ messagesAdded: [{ message: { id: 'm1', threadId: 't1' } }] }, { labelsRemoved: [{ message: { id: 'm2', threadId: 't2' } }] }], historyId: '7' });
+});
+
+test('Codex R1 Nice: numerische historyId nur als sichere ganze Zahl', async () => {
+  await assert.rejects(gmailGet({ ...A, path: 'history', params: { startHistoryId: '1' }, fetchImpl: fake({ historyId: 2 ** 60 }).fetchImpl }), GmailReadError);
+  assert.equal((await gmailGet({ ...A, path: 'history', params: { startHistoryId: '1' }, fetchImpl: fake({ historyId: 42 }).fetchImpl })).historyId, '42');
+});
+
+test('Codex R1 Nice: gesperrte ID in history sichtbar, ihr Inhalt bleibt gesperrt', async () => {
+  const log = [];
+  const fetchImpl = async (url) => {
+    log.push(url);
+    const p = new URL(url).pathname.split('/').slice(5).join('/');
+    const body = p === 'history' ? { history: [{ messagesAdded: [{ message: { id: 'm9', threadId: 't9', labelIds: ['Label_7'] } }] }], historyId: '3' }
+      : p === 'labels' ? { labels: [{ id: 'INBOX', name: 'INBOX' }, { id: 'Label_7', name: 'agent-no-read' }] }
+        : { id: 'm9', labelIds: ['Label_7'], payload: { secret: 'INHALT' } };
+    return { ok: true, status: 200, json: async () => body };
+  };
+  const h = await gmailGet({ ...A, path: 'history', params: { startHistoryId: '1' }, fetchImpl });
+  assert.equal(h.history[0].messagesAdded[0].message.id, 'm9');
+  await assert.rejects(gmailGet({ ...A, path: 'messages/m9', params: { format: 'full' }, fetchImpl }), /gesperrt/);
+});

@@ -65,7 +65,8 @@ export * from 'access-client/gmail';
   im Repo support). Der Wächter baut die Antwort neu aus `historyId`, `nextPageToken` und je Nachricht `id`, `threadId`,
   `labelIds` (bzw. den `labelIds` einer Label-Änderung); alles andere fällt weg, auch was `fields` bestellt. Andere
   Parameter oder ungültige Werte: Fehler vor dem Abruf; abweichende Antwort: Fehler; 404 (historyId abgelaufen) behält
-  den Status. Ohne Inhalt gibt es keine Label-Prüfung: IDs gesperrter Mails stehen in der Liste, ihr Inhalt bleibt hinter
+  den Status. Gmails Fehlertext kommt nie heraus (fester Text, Status bleibt). Ein `fields` muss je Nachricht `id` und `threadId`
+  behalten, sonst ist die Antwort ungültig. Ohne Inhalt gibt es keine Label-Prüfung: IDs gesperrter Mails stehen in der Liste, ihr Inhalt bleibt hinter
   `messages/<id>` und `threads/<id>` gesperrt. Wie `profile` und `labels` geht der Pfad auch ohne `configureGmailGuard`.
 - **Eine Ausnahme:** `readPortalCodeMails` liest Einmal-Codes für Portal-Logins, nur von Absendern aus
   `codeMailSenders` (Pflichtparameter des Aufrufers), nur aus den letzten 20 Minuten.

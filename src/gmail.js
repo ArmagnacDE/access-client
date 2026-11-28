@@ -328,24 +328,50 @@ const HISTORY_RECORD_KINDS = ['messagesAdded', 'messagesDeleted', 'labelsAdded',
 const GMAIL_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const DIGITS = /^\d{1,30}$/;
 const historyError = (what) => new GmailReadError(`Gmail-Verlaufsliste (history): ${what}`);
+const PAGE_TOKEN = /^[A-Za-z0-9_-]{1,512}$/;
+// Ein Wert: String oder ganze Zahl (keine Objekte, Booleans, verschachtelte Listen); Listen nur, wo history.list sie kennt
+// (historyTypes), ohne Lücken (Codex S41 R1: [,] schickte sonst „undefined“).
+const scalar = (v) => (typeof v === 'string' ? v : Number.isSafeInteger(v) && v >= 0 ? String(v) : null);
 function historyParams(params) {
   const out = {};
   for (const [k, v] of Object.entries(params ?? {})) {
     if (v == null) continue;
-    const vals = Array.isArray(v) ? v.map(String) : [String(v)];
-    const ok = k === 'startHistoryId' ? vals.length === 1 && DIGITS.test(vals[0])
-      : k === 'historyTypes' ? vals.every((x) => HISTORY_TYPES.has(x))
-        : k === 'labelId' ? vals.length === 1 && GMAIL_ID.test(vals[0])
-          : k === 'maxResults' ? vals.length === 1 && /^\d{1,3}$/.test(vals[0])
-            : k === 'pageToken' ? vals.length === 1 && /^[A-Za-z0-9_-]{1,512}$/.test(vals[0])
-              : k === 'fields' ? vals.length === 1 && vals[0].length <= 1000
-                : false;
-    if (!ok) throw historyError(`Parameter ${String(k).replace(/[^A-Za-z]/g, '').slice(0, 30)} nicht erlaubt oder ungültig`);
-    out[k] = v;
+    const bad = () => historyError(`Parameter ${String(k).replace(/[^A-Za-z]/g, '').slice(0, 30)} nicht erlaubt oder ungültig`);
+    if (k === 'historyTypes') {
+      const list = Array.isArray(v) ? v : [v];
+      if (!list.length) throw bad();
+      const vals = [];
+      for (let i = 0; i < list.length; i++) {
+        if (!Object.hasOwn(list, i) || typeof list[i] !== 'string' || !HISTORY_TYPES.has(list[i])) throw bad();
+        vals.push(list[i]);
+      }
+      out[k] = vals;
+      continue;
+    }
+    const x = Array.isArray(v) ? null : scalar(v);
+    const ok = x !== null && (k === 'startHistoryId' ? DIGITS.test(x)
+      : k === 'labelId' ? typeof v === 'string' && GMAIL_ID.test(x)
+        : k === 'maxResults' ? /^\d{1,3}$/.test(x) && Number(x) >= 1 && Number(x) <= 500
+          : k === 'pageToken' ? typeof v === 'string' && PAGE_TOKEN.test(x)
+            : k === 'fields' ? typeof v === 'string' && x.length <= 1000 && !/[\r\n]/.test(x)
+              : false);
+    if (!ok) throw bad();
+    out[k] = x;
   }
   if (out.startHistoryId === undefined) throw historyError('startHistoryId fehlt');
   return out;
 }
+/** Abruf history.list: Fehler mit festem Text (nie Gmails Text, er kann Inhalt tragen), Status bleibt (404 = abgelaufen). */
+async function historyGet(o) {
+  try {
+    return await rawGet(o);
+  } catch (e) {
+    if (!(e instanceof GmailReadError)) throw e;
+    if (e.status == null) throw e; // Netzfehler: rawGet nennt nur Code bzw. Name
+    throw new GmailReadError(`Gmail-Verlaufsliste (history): Gmail API ${Number(e.status) || 'Fehler'}`, { status: e.status, scope: e.scope });
+  }
+}
+const historyIdOf = (v) => (typeof v === 'string' ? v : Number.isSafeInteger(v) ? String(v) : null);
 function historyMsg(m) {
   if (!m || typeof m !== 'object' || typeof m.id !== 'string' || !GMAIL_ID.test(m.id) || typeof m.threadId !== 'string' || !GMAIL_ID.test(m.threadId)) {
     throw historyError('Nachricht ohne gültige id/threadId');
@@ -363,16 +389,18 @@ const labelList = (l) => {
 };
 function historyIds(j) {
   if (j.history !== undefined && !Array.isArray(j.history)) throw historyError('ohne Liste');
-  if (!(typeof j.historyId === 'string' || typeof j.historyId === 'number') || !DIGITS.test(String(j.historyId))) throw historyError('ohne historyId');
-  if (j.nextPageToken !== undefined && !(typeof j.nextPageToken === 'string' && j.nextPageToken)) throw historyError('Seitentoken ungültig');
+  const hid = historyIdOf(j.historyId);
+  if (hid === null || !DIGITS.test(hid)) throw historyError('ohne historyId');
+  if (j.nextPageToken !== undefined && !(typeof j.nextPageToken === 'string' && PAGE_TOKEN.test(j.nextPageToken))) throw historyError('Seitentoken ungültig');
   const out = {};
   if (j.history !== undefined) {
     out.history = j.history.map((h) => {
       if (!h || typeof h !== 'object' || Array.isArray(h)) throw historyError('Eintrag ungültig');
       const r = {};
       if (h.id !== undefined) {
-        if (!DIGITS.test(String(h.id)) || !(typeof h.id === 'string' || typeof h.id === 'number')) throw historyError('Eintrag-ID ungültig');
-        r.id = String(h.id);
+        const id = historyIdOf(h.id);
+        if (id === null || !DIGITS.test(id)) throw historyError('Eintrag-ID ungültig');
+        r.id = id;
       }
       if (h.messages !== undefined) {
         if (!Array.isArray(h.messages)) throw historyError('messages ohne Liste');
@@ -384,14 +412,14 @@ function historyIds(j) {
         r[kind] = h[kind].map((x) => {
           if (!x || typeof x !== 'object') throw historyError(`${kind}: Eintrag ungültig`);
           const e = { message: historyMsg(x.message) };
-          if (kind.startsWith('labels')) e.labelIds = labelList(x.labelIds);
+          if (kind.startsWith('labels') && x.labelIds !== undefined) e.labelIds = labelList(x.labelIds);
           return e;
         });
       }
       return r;
     });
   }
-  out.historyId = String(j.historyId);
+  out.historyId = hid;
   if (j.nextPageToken !== undefined) out.nextPageToken = j.nextPageToken;
   return out;
 }
@@ -504,7 +532,7 @@ export async function gmailGet({ token, mailbox, path, params = {}, fetchImpl = 
   const p = String(path);
   if (!READ_PATH.test(p)) throw new GmailReadError(`Gmail: Lesepfad ${p.replace(/[^A-Za-z0-9/_-]/g, '').slice(0, 60)} nicht erlaubt`);
   if (p === 'labels' || p === 'profile') return rawGet({ token, mailbox, path, params, fetchImpl, timeoutMs });
-  if (p === 'history') return historyIds(await rawGet({ token, mailbox, path, params: historyParams(params), fetchImpl, timeoutMs }));
+  if (p === 'history') return historyIds(await historyGet({ token, mailbox, path, params: historyParams(params), fetchImpl, timeoutMs }));
   let state = await labelState({ token, mailbox, fetchImpl, timeoutMs });
   if (p === 'messages') {
     assertBalancedQuery(params.q);

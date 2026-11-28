@@ -17,3 +17,9 @@ test('unkonfiguriert: Suche, Mail, Verlauf werfen vor jedem Abruf; Profil geht',
 test('unkonfiguriert: Versand-Sperre mit Standardtext', async () => {
   await assert.rejects(gmailPost({ token: 't', path: 'messages/send', body: {}, fetchImpl: async () => { throw new Error('nie'); } }), (e) => e instanceof GmailSendBlockedError && e.message.includes(SEND_BLOCKED_DEFAULT));
 });
+
+test('unkonfiguriert: history geht wie profile (nur IDs und Labels, kein Inhalt)', async () => {
+  const fetchImpl = async () => ({ ok: true, status: 200, json: async () => ({ history: [{ messagesAdded: [{ message: { id: 'm1', threadId: 't1', snippet: 'GEHEIM' } }] }], historyId: '5' }) });
+  const r = await gmailGet({ token: 't', mailbox: 'me', path: 'history', params: { startHistoryId: '1' }, fetchImpl });
+  assert.deepEqual(r, { history: [{ messagesAdded: [{ message: { id: 'm1', threadId: 't1' } }] }], historyId: '5' });
+});

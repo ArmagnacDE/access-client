@@ -396,6 +396,8 @@ mail-guard accept  --mailbox <adresse> --fingerprint "<abdruck>" [--state-dir <o
   `allowedScopes` (gemessen an der Token-Antwort, sonst per tokeninfo); neu `grantedScopesOf`, `assertScopesWithin`.
 - `op-vault`: das Präfix der zweiten Schreibweise ist Parameter (`schreibweisen(name, { prefix })`,
   `tresorSuche({ vaultGet, prefix })`); ohne Präfix gibt es nur die konfigurierte Schreibweise.
+- neu (v1.10.0) `sheets.getSheetMeta(spreadsheetId, title)`: liest Eigenschaften (inkl. `gridProperties`) und
+  Schutzbereiche eines Tabs, nur lesend; für Umbauten, die alten Schutz per `deleteProtectedRange` ersetzen.
 - neu (v1.9.0) Lesepfad `history` im Gmail-Wächter (S43 „access-client: Lesepfad history im Wächter“), nur IDs mit
   erzwungenem `fields` (`HISTORY_FIELDS`); `GmailReadError.code` mit `GMAIL_PATH_NOT_ALLOWED`,
   `GMAIL_PARAM_NOT_ALLOWED` und `GMAIL_HISTORY_INVALID`. Bisherige Sperren und Fehlertexte unverändert.

@@ -183,6 +183,16 @@ export async function batchUpdate(spreadsheetId, requests) {
   return res.json();
 }
 
+// Eigenschaften und Schutzbereiche EINES Tabs lesen (nur lesend): sheetId, title, gridProperties (inkl. frozen*)
+// und protectedRanges (protectedRangeId, range, description, warningOnly, unprotectedRanges). Braucht, wer einen Tab
+// umbaut und den alten Schutz per deleteProtectedRange ersetzen will.
+export async function getSheetMeta(spreadsheetId, title) {
+  const json = await api(`/${spreadsheetId}?fields=sheets(properties(sheetId,title,gridProperties),protectedRanges(protectedRangeId,range,description,warningOnly,unprotectedRanges))`);
+  const hit = (json.sheets || []).find((s) => s.properties?.title === title);
+  if (!hit) throw new Error(`Tab "${title}" nicht gefunden.`);
+  return { properties: hit.properties, protectedRanges: hit.protectedRanges || [] };
+}
+
 // Mehrere Zellbereiche in EINEM Request schreiben. Zellweise Schreibvorgaenge haben beim
 // Tab-Umbau das Minutenlimit gerissen (429) — gebuendelt ist es ein Request.
 export async function updateCells(spreadsheetId, data, { valueInputOption = 'USER_ENTERED' } = {}) {

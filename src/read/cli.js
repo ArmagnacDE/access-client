@@ -70,6 +70,10 @@ function intOpt(opt, k, def, max) {
   return n;
 }
 
+// Gleichzeitige Metadaten-Abrufe bei mail search (access-client#16); Gmail-Kontingent 250 Einheiten/s je Nutzer,
+// messages.get kostet 5, also bleiben 8 gleichzeitige Abrufe weit darunter.
+export const SEARCH_CONCURRENCY = 8;
+
 const clip = (s, n) => (s.length > n ? { text: s.slice(0, n), gekuerzt: true, zeichen: s.length } : { text: s, gekuerzt: false, zeichen: s.length });
 
 /** Liegt der Pfad in einem Git-Arbeitsverzeichnis? (Rohdaten gehören nie in ein Repo.) */
@@ -193,15 +197,25 @@ async function cmdMail(pos, opt, config, deps) {
     const max = intOpt(opt, 'max', 20, 100);
     const token = await gmailFor(account, deps);
     const { ids, truncated } = await listMessageIds({ token, mailbox: account.email, q, max, fetchImpl: f });
-    const mails = [];
-    let ausgeblendet = 0;
-    for (const { id } of ids) {
-      // Trifft die Merkmal-Sperre einen Treffer, den die Suche nicht ausschloss: ausblenden und zählen (reviewer S112 B1)
-      try { mails.push(mailSummary(await getMessage({ token, mailbox: account.email, id, format: 'metadata', fetchImpl: f }))); } catch (e) {
-        if (!e?.blocked) throw e;
-        ausgeblendet++;
+    // Metadaten mit begrenzter Parallelität holen (access-client#16: seriell ~0,4 s je Treffer, 50 Treffer ~19 s).
+    // Reihenfolge der Ausgabe bleibt die der Suche; der erste echte Fehler bricht ab wie bisher.
+    const ergebnis = new Array(ids.length);
+    let next = 0;
+    let fehler = null;
+    const arbeiter = async () => {
+      while (next < ids.length && !fehler) {
+        const k = next++;
+        try { ergebnis[k] = { mail: mailSummary(await getMessage({ token, mailbox: account.email, id: ids[k].id, format: 'metadata', fetchImpl: f })) }; } catch (e) {
+          // Trifft die Merkmal-Sperre einen Treffer, den die Suche nicht ausschloss: ausblenden und zählen (reviewer S112 B1)
+          if (!e?.blocked) { fehler ??= e; return; }
+          ergebnis[k] = { blocked: true };
+        }
       }
-    }
+    };
+    await Promise.all(Array.from({ length: Math.min(SEARCH_CONCURRENCY, ids.length) }, arbeiter));
+    if (fehler) throw fehler;
+    const mails = ergebnis.filter((x) => x?.mail).map((x) => x.mail);
+    const ausgeblendet = ergebnis.filter((x) => x?.blocked).length;
     return { konto: account.email, suche: q, anzahl: mails.length, weitere: truncated, ...(ausgeblendet ? { ausgeblendet } : {}), mails };
   }
   if (sub === 'show') {

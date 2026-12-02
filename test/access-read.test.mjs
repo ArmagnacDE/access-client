@@ -402,6 +402,7 @@ test('mail search holt Metadaten parallel (höchstens SEARCH_CONCURRENCY), Reihe
   assert.deepEqual(r.json.mails.map((m) => m.id), Object.keys(viele));
   assert.ok(spitze > 1, `parallel (Spitze ${spitze})`);
   assert.ok(spitze <= SEARCH_CONCURRENCY, `höchstens ${SEARCH_CONCURRENCY} gleichzeitig (Spitze ${spitze})`);
+  assert.equal(g.log.filter((c) => c.path.endsWith('/labels')).length, 1, 'Labels nur einmal geladen (Wächter-Cache geteilt)');
 });
 
 test('mail search: erster echter Fehler bricht sofort ab, danach startet kein weiterer GET (Codex PR #17)', async (t) => {

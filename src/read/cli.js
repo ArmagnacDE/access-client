@@ -197,15 +197,16 @@ async function cmdMail(pos, opt, config, deps) {
     if (!q) throw new AccessReadError('mail <konto> search <gmail-suche>', { usage: true });
     const max = intOpt(opt, 'max', 20, 100);
     const token = await gmailFor(account, deps);
-    const { ids, truncated } = await listMessageIds({ token, mailbox: account.email, q, max, fetchImpl: f });
+    // Ein fetchImpl für Suche und Arbeiter: der Label-Cache des Wächters hängt am fetchImpl (Codex PR #17 Runde 2)
+    let fehler = null;
+    const abgebrochen = new Error('mail search abgebrochen');
+    const fGuarded = (url, init) => (fehler ? Promise.reject(abgebrochen) : f(url, init));
+    const { ids, truncated } = await listMessageIds({ token, mailbox: account.email, q, max, fetchImpl: fGuarded });
     // Metadaten mit begrenzter Parallelität holen (access-client#16: seriell ~0,4 s je Treffer, 50 Treffer ~19 s).
     // Reihenfolge der Ausgabe bleibt die der Suche. Der erste echte Fehler bricht sofort ab wie bisher: Er wird ohne
     // Warten auf die übrigen Arbeiter gemeldet, und laufende Abrufe starten danach keinen weiteren GET mehr (Codex PR #17).
     const ergebnis = new Array(ids.length);
     let next = 0;
-    let fehler = null;
-    const abgebrochen = new Error('mail search abgebrochen');
-    const fGuarded = (url, init) => (fehler ? Promise.reject(abgebrochen) : f(url, init));
     const arbeiter = async () => {
       while (next < ids.length && !fehler) {
         const k = next++;

@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { tmpDir } from './helpers/tmpdir.mjs';
-import { run, parseArgs, writeOut, insideGitRepo } from '../src/read/cli.js';
+import { run, parseArgs, writeOut, insideGitRepo, SEARCH_CONCURRENCY } from '../src/read/cli.js';
 import { validateConfig, loadConfig, READ_ONLY_SCOPES } from '../src/read/accounts.js';
 import { idFrom } from '../src/read/google-read.js';
 import { securityExclusionQuery } from '../src/security-mail.js';
@@ -380,4 +380,74 @@ test('fehlende oauth-client.json wird nicht als fehlende Token-Datei gemeldet', 
   const r = await call(['mail', 'mail', 'search', 'x'], { fetchImpl: google({ tokens: {} }), env });
   assert.match(r.err, /oauth-client\.json nicht lesbar/);
   assert.doesNotMatch(r.err, /Token-Datei token-read-mail\.json fehlt/);
+});
+
+test('mail search holt Metadaten parallel (höchstens SEARCH_CONCURRENCY), Reihenfolge der Suche bleibt (access-client#16)', async (t) => {
+  const { env } = setup(t, { 'token-read-mail.json': 'rt-mail' });
+  const viele = {};
+  for (let i = 0; i < 20; i++) viele[`n${String(i).padStart(2, '0')}`] = { labels: ['INBOX'], from: `K${i} <k${i}@kunde.example>`, subject: `Frage ${i}`, text: 'Hallo' };
+  const g = google({ tokens: { 'rt-mail': tok(BOX.mail) }, mails: viele });
+  let laufend = 0; let spitze = 0;
+  const f = async (url, init) => {
+    const einzeln = /\/messages\/n\d+$/.test(new URL(url).pathname);
+    if (!einzeln) return g(url, init);
+    laufend++; spitze = Math.max(spitze, laufend);
+    // spätere Treffer antworten schneller: die Ausgabe muss trotzdem in Suchreihenfolge bleiben
+    await new Promise((r) => setTimeout(r, 40 - Number(new URL(url).pathname.slice(-2))));
+    try { return await g(url, init); } finally { laufend--; }
+  };
+  f.log = g.log;
+  const r = await call(['mail', 'mail', 'search', 'x', '--max', '20'], { fetchImpl: f, env });
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.json.mails.map((m) => m.id), Object.keys(viele));
+  assert.ok(spitze > 1, `parallel (Spitze ${spitze})`);
+  assert.ok(spitze <= SEARCH_CONCURRENCY, `höchstens ${SEARCH_CONCURRENCY} gleichzeitig (Spitze ${spitze})`);
+  assert.equal(g.log.filter((c) => c.path.endsWith('/labels')).length, 1, 'Labels nur einmal geladen (Wächter-Cache geteilt)');
+});
+
+test('mail search: erster echter Fehler bricht sofort ab, danach startet kein weiterer GET (Codex PR #17)', async (t) => {
+  const { env } = setup(t, { 'token-read-mail.json': 'rt-mail' });
+  const viele = {};
+  for (let i = 0; i < 12; i++) viele[`n${String(i).padStart(2, '0')}`] = { labels: ['INBOX'], from: `k${i}@kunde.example`, subject: `F ${i}`, text: 'x' };
+  const g = google({ tokens: { 'rt-mail': tok(BOX.mail) }, mails: viele });
+  const gestartet = [];
+  let freigabe;
+  const halt = new Promise((r) => { freigabe = r; });
+  const f = async (url, init) => {
+    const p = new URL(url).pathname;
+    if (!/\/messages\/n\d+$/.test(p)) return g(url, init);
+    gestartet.push(p);
+    if (p.endsWith('/n00')) { await new Promise((r) => setTimeout(r, 5)); return { ok: false, status: 500, json: async () => ({ error: { message: 'kaputt' } }) }; }
+    await halt;   // die anderen Wächter-Prüfungen hängen, bis der Test sie freigibt
+    return g(url, init);
+  };
+  f.log = g.log;
+  // Der Befehl muss mit dem Fehler zurückkommen, während die übrigen noch hängen (kein Warten auf alle Arbeiter)
+  const r = await call(['mail', 'mail', 'search', 'x', '--max', '20'], { fetchImpl: f, env });
+  assert.equal(r.code, 1);
+  assert.equal(r.out, '');
+  assert.match(r.err, /500/);
+  assert.equal(gestartet.length, SEARCH_CONCURRENCY, 'nur die ersten Wächter-Prüfungen, kein neuer Auftrag');
+  freigabe();
+  await new Promise((res) => setTimeout(res, 30));
+  assert.equal(gestartet.length, SEARCH_CONCURRENCY, 'nach dem Abbruch startet kein Metadaten-GET mehr');
+});
+
+test('mail search parallel: gesperrte Treffer werden gezählt, die übrigen bleiben in Suchreihenfolge', async (t) => {
+  const { env } = setup(t, { 'token-read-mail.json': 'rt-mail' });
+  const viele = {};
+  for (let i = 0; i < 12; i++) {
+    viele[`n${String(i).padStart(2, '0')}`] = { labels: ['INBOX'], from: `k${i}@kunde.example`, subject: [2, 9].includes(i) ? 'Ihr Login-Code' : `Frage ${i}`, text: 'x' };
+  }
+  const g = google({ tokens: { 'rt-mail': tok(BOX.mail) }, mails: viele });
+  const f = async (url, init) => {
+    const p = new URL(url).pathname;
+    if (/\/messages\/n\d+$/.test(p)) await new Promise((r) => setTimeout(r, 15 - Number(p.slice(-2))));
+    return g(url, init);
+  };
+  f.log = g.log;
+  const r = await call(['mail', 'mail', 'search', 'x', '--max', '20'], { fetchImpl: f, env });
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.json.ausgeblendet, 2);
+  assert.deepEqual(r.json.mails.map((m) => m.id), Object.keys(viele).filter((id) => !['n02', 'n09'].includes(id)));
 });

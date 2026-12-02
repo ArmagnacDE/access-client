@@ -70,6 +70,11 @@ function intOpt(opt, k, def, max) {
   return n;
 }
 
+// Gleichzeitige Metadaten-Abrufe bei mail search (access-client#16). Begrenzt nur die Parallelität, nicht die Rate: Die
+// Zahl der Abrufe bleibt wie vorher (je Treffer Wächter-Prüfung plus Metadaten), sie kommen nur schneller hintereinander.
+// Kein Retry; ein 429 bricht wie bisher ab.
+export const SEARCH_CONCURRENCY = 8;
+
 const clip = (s, n) => (s.length > n ? { text: s.slice(0, n), gekuerzt: true, zeichen: s.length } : { text: s, gekuerzt: false, zeichen: s.length });
 
 /** Liegt der Pfad in einem Git-Arbeitsverzeichnis? (Rohdaten gehören nie in ein Repo.) */
@@ -192,16 +197,32 @@ async function cmdMail(pos, opt, config, deps) {
     if (!q) throw new AccessReadError('mail <konto> search <gmail-suche>', { usage: true });
     const max = intOpt(opt, 'max', 20, 100);
     const token = await gmailFor(account, deps);
-    const { ids, truncated } = await listMessageIds({ token, mailbox: account.email, q, max, fetchImpl: f });
-    const mails = [];
-    let ausgeblendet = 0;
-    for (const { id } of ids) {
-      // Trifft die Merkmal-Sperre einen Treffer, den die Suche nicht ausschloss: ausblenden und zählen (reviewer S112 B1)
-      try { mails.push(mailSummary(await getMessage({ token, mailbox: account.email, id, format: 'metadata', fetchImpl: f }))); } catch (e) {
-        if (!e?.blocked) throw e;
-        ausgeblendet++;
+    // Ein fetchImpl für Suche und Arbeiter: der Label-Cache des Wächters hängt am fetchImpl (Codex PR #17 Runde 2)
+    let fehler = null;
+    const abgebrochen = new Error('mail search abgebrochen');
+    const fGuarded = (url, init) => (fehler ? Promise.reject(abgebrochen) : f(url, init));
+    const { ids, truncated } = await listMessageIds({ token, mailbox: account.email, q, max, fetchImpl: fGuarded });
+    // Metadaten mit begrenzter Parallelität holen (access-client#16: seriell ~0,4 s je Treffer, 50 Treffer ~19 s).
+    // Reihenfolge der Ausgabe bleibt die der Suche. Der erste echte Fehler bricht sofort ab wie bisher: Er wird ohne
+    // Warten auf die übrigen Arbeiter gemeldet, und laufende Abrufe starten danach keinen weiteren GET mehr (Codex PR #17).
+    const ergebnis = new Array(ids.length);
+    let next = 0;
+    const arbeiter = async () => {
+      while (next < ids.length && !fehler) {
+        const k = next++;
+        try { ergebnis[k] = { mail: mailSummary(await getMessage({ token, mailbox: account.email, id: ids[k].id, format: 'metadata', fetchImpl: fGuarded })) }; } catch (e) {
+          if (e === abgebrochen || fehler) return;
+          // Trifft die Merkmal-Sperre einen Treffer, den die Suche nicht ausschloss: ausblenden und zählen (reviewer S112 B1)
+          if (!e?.blocked) { fehler = e; throw e; }
+          ergebnis[k] = { blocked: true };
+        }
       }
-    }
+    };
+    const pool = Array.from({ length: Math.min(SEARCH_CONCURRENCY, ids.length) }, arbeiter);
+    pool.forEach((w) => w.catch(() => {}));   // spät endende Arbeiter nach dem Abbruch nicht als unbehandelt melden
+    await Promise.all(pool);   // verwirft mit dem ersten Fehler, ohne auf die anderen zu warten
+    const mails = ergebnis.filter((x) => x?.mail).map((x) => x.mail);
+    const ausgeblendet = ergebnis.filter((x) => x?.blocked).length;
     return { konto: account.email, suche: q, anzahl: mails.length, weitere: truncated, ...(ausgeblendet ? { ausgeblendet } : {}), mails };
   }
   if (sub === 'show') {

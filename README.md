@@ -396,6 +396,9 @@ mail-guard accept  --mailbox <adresse> --fingerprint "<abdruck>" [--state-dir <o
   `allowedScopes` (gemessen an der Token-Antwort, sonst per tokeninfo); neu `grantedScopesOf`, `assertScopesWithin`.
 - `op-vault`: das Präfix der zweiten Schreibweise ist Parameter (`schreibweisen(name, { prefix })`,
   `tresorSuche({ vaultGet, prefix })`); ohne Präfix gibt es nur die konfigurierte Schreibweise.
+- schneller (v1.10.1) `access-read mail <konto> search` holt die Metadaten der Treffer mit bis zu 8 gleichzeitigen
+  Abrufen (`SEARCH_CONCURRENCY`, access-client#16); vorher seriell, 50 Treffer rund 19 s. Ausgabe, Reihenfolge, Zähler
+  `ausgeblendet` und Abbruch beim ersten echten Fehler unverändert.
 - neu (v1.10.0) `sheets.getSheetMeta(spreadsheetId, title)`: liest Eigenschaften (inkl. `gridProperties`) und
   Schutzbereiche eines Tabs, nur lesend; für Umbauten, die alten Schutz per `deleteProtectedRange` ersetzen.
 - neu (v1.9.0) Lesepfad `history` im Gmail-Wächter (S43 „access-client: Lesepfad history im Wächter“), nur IDs mit

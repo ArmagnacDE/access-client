@@ -329,7 +329,7 @@ test('reviewer S112 N1/N2/N12: Antwort auf eigene Mail geht an deren Empfänger;
 test('S244: Anzeigename gleich der Adresse ist erlaubt, nur dann darf er ein @ tragen', async () => {
   const { addressList } = await import('../src/mail/draft.js');
   assert.deepEqual(addressList('"a@b.example" <a@b.example>', 'to'), ['"a@b.example" <a@b.example>']);
-  assert.deepEqual(addressList('"florian@wagemut.com" <florian@wagemut.com>', 'to'), ['"florian@wagemut.com" <florian@wagemut.com>']);
+  assert.deepEqual(addressList('"florian@wagemut.example" <florian@wagemut.example>', 'to'), ['"florian@wagemut.example" <florian@wagemut.example>']);
   assert.deepEqual(addressList('A@B.Example <a@b.example>', 'to'), ['A@B.Example <a@b.example>']);
   assert.throws(() => addressList('"a@b.example" <c@evil.example>', 'to'), /keine Adresse/);
   assert.throws(() => addressList('a@b.example <c@evil.example>', 'to'), /keine Adresse/);
@@ -339,6 +339,9 @@ test('S244: Anzeigename gleich der Adresse ist erlaubt, nur dann darf er ein @ t
   assert.throws(() => addressList('"kunde(comment)@firma.example" <kunde(comment)@firma.example>', 'to'), /keine Adresse/);
   // Codex PR #18 P1: Unicode-Faltung (U+212A Kelvin → k) macht keine gleiche Mailbox
   assert.throws(() => addressList('"kunde@firma.example" <\u212Aunde@firma.example>', 'to'), /keine Adresse/);
+  // reviewer PR #18 (Bestand N2): \" im Quoted-String; nach RFC ein Empfänger angreifer@ mit der Kundenadresse im Namen
+  assert.throws(() => addressList('"a\\" <kunde@firma.example>, \\"" <angreifer@evil.example>', 'to'), /keine Adresse/);
+  assert.throws(() => addressList('"a@b.example"\u00A0<a@b.example>', 'to'), /keine Adresse/);
 });
 
 test('S244: Antwort auf eine Mail mit From „"x@y" <x@y>“ legt den Entwurf an (Ninas Fall 07.12.)', async (t) => {

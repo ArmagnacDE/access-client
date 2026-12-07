@@ -398,7 +398,8 @@ mail-guard accept  --mailbox <adresse> --fingerprint "<abdruck>" [--state-dir <o
   `tresorSuche({ vaultGet, prefix })`); ohne Präfix gibt es nur die konfigurierte Schreibweise.
 - behoben (v1.10.2) `access-mail draft` / `draftMail` (S244 „Antwortadresse mit Adresse im Namen“): eine Adresse wie
   `"kunde@firma.example" <kunde@firma.example>` wird angenommen; ein `@` im Anzeigenamen bleibt gesperrt, außer der Name
-  (ohne Anführungszeichen, Groß/klein egal) ist genau die Adresse in `<>` (Schutz aus S112 N2 unverändert).
+  (ohne Anführungszeichen, ASCII-Groß/klein egal) ist genau die Adresse in `<>` und eine schlichte ASCII-Adresse
+  (Schutz aus S112 N2 bleibt). Neu gesperrt: Backslash in Adressen (`\"` täuschte sonst einen anderen Empfänger vor).
 - schneller (v1.10.1) `access-read mail <konto> search` holt die Metadaten der Treffer mit bis zu 8 gleichzeitigen
   Abrufen (`SEARCH_CONCURRENCY`, access-client#16); vorher seriell, 50 Treffer rund 19 s. Ausgabe, Reihenfolge, Zähler
   `ausgeblendet` und Abbruch beim ersten echten Fehler unverändert.

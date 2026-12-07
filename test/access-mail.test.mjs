@@ -405,3 +405,13 @@ test('S245: draftMail gibt die geprüfte Liste weiter; reduzierte Adresse steht 
   assert.deepEqual(r.json.an, ['a@b.example', '"Doe, Jane" <jane@example.org>']);
   assert.match(rawOf(draftCalls(f)[0]), /^To: a@b\.example, "Doe, Jane" <jane@example\.org>\r$/m);
 });
+
+test('S245 (Codex PR #19): Zeilenumbruch auch am Rand und , ; : [ ] in der Adresse gesperrt (auch als Array)', async () => {
+  const { addressList } = await import('../src/mail/draft.js');
+  assert.throws(() => addressList('\na@example.org', 'to'), /keine Adresse/);
+  assert.throws(() => addressList(['a@example.org\r'], 'to'), /keine Adresse/);
+  // als Array kein Splitter: „a,b@…“ in <> läsen Mailprogramme als zwei Empfänger, „a:b@…“ als Gruppe
+  for (const x of ['Name <a,b@evil.example>', '=?UTF-8?Q?Kunde?= <a:b@evil.example>', 'a;b@evil.example', '<a[b]@evil.example>']) {
+    assert.throws(() => addressList([x], 'to'), /keine Adresse/, x);
+  }
+});

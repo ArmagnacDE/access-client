@@ -11,7 +11,9 @@ import { AccessReadError, delegationHint } from '../read/accounts.js';
 // Prüfung je Eintrag (S112 N2, S244, S245 „Mail-Adressprüfung härten“). Ziel: was der Entwurf anzeigt, ist der echte
 // Empfänger. Eine Adresse mit Anzeigenamen „Name <adresse>“ bleibt nur, wenn der Name nichts vortäuschen kann; sonst
 // wird sie auf die nackte Adresse reduziert (zeigt nur den echten Empfänger) oder abgelehnt (Täuschungsversuch).
-const ADDR = '[^\\s@<>"()]+@[^\\s@<>"()]+\\.[A-Za-z]{2,}';
+// Ohne , ; : [ ]: als Array-Eintrag ginge „Name <a,b@x>“ am Splitter vorbei und wäre für Mailprogramme zwei Empfänger,
+// „a:b@x“ eine Gruppe (Codex PR #19).
+const ADDR = '[^\\s@<>"(),;:[\\]]+@[^\\s@<>"(),;:[\\]]+\\.[A-Za-z]{2,}';
 const NACKT = new RegExp(`^${ADDR}$`);
 const MIT_NAME = new RegExp(`^([^<>]*?)[ \\t]*<(${ADDR})>$`);
 // Nur schlichte ASCII-Adressen dürfen im Namen stehen (Codex PR #18): keine Unicode-Faltung (U+212A wird per
@@ -64,8 +66,11 @@ function checkAddress(a) {
  * wirft bei Zeilenumbruch, Backslash, Kommentar oder ungültiger bzw. täuschender Adresse.
  */
 export function addressList(v, feld) {
-  const l = (Array.isArray(v) ? v : splitAddresses(String(v ?? ''))).map((x) => String(x).trim()).filter(Boolean);
-  return l.map((a) => {
+  const roh = (Array.isArray(v) ? v : splitAddresses(String(v ?? ''))).map((x) => String(x));
+  // Zeilenumbruch vor dem Trimmen prüfen, sonst fiele er am Rand still weg (Codex PR #19)
+  const umbruch = roh.find((x) => /[\r\n]/.test(x));
+  if (umbruch != null) throw new AccessReadError(`${feld}: „${umbruch.trim().slice(0, 60).replace(/[\r\n]/g, '⏎')}“ ist keine Adresse`, { usage: true });
+  return roh.map((x) => x.trim()).filter(Boolean).map((a) => {
     const r = checkAddress(a);
     if (r == null) throw new AccessReadError(`${feld}: „${a.slice(0, 60).replace(/[\r\n]/g, '⏎')}“ ist keine Adresse`, { usage: true });
     return r;

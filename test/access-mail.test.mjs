@@ -155,7 +155,7 @@ test('draft --from außerhalb der Domain oder unbekanntes echtes Konto: nichts a
   assert.equal(r.code, 1);
   assert.equal(f.log.length, 0, 'kein Netzzugriff');
   const g = google();
-  const s = await call(runMail, ['draft', '--from', 'belege', '--to', 'x@y.example', '--subject', 's', '--body', 'b'], { fetchImpl: f, env });
+  const s = await call(runMail, ['draft', '--from', 'belege', '--to', 'x@y.example', '--subject', 's', '--body', 'b'], { fetchImpl: g, env });
   assert.equal(s.code, 1);
   assert.match(s.err, /kein eigenes Postfach|Alias|invalid_grant/);
   assert.equal(draftCalls(g).length, 0);
@@ -202,7 +202,7 @@ test('draft --attach und --body-file nur aus den Ablage-Ordnern; Anhang als mult
   // Schlüsseldatei liegt außerhalb der Ablage: weder als Anhang noch als Text
   const g = google();
   for (const args of [['--attach', path.join(dir, 'sa-mail-test.json'), '--body', 'x'], ['--body-file', path.join(dir, 'sa-mail-test.json')]]) {
-    const s = await call(runMail, ['draft', '--from', 'sascha', '--to', 'a@b.example', '--subject', 's', ...args], { fetchImpl: f, env });
+    const s = await call(runMail, ['draft', '--from', 'sascha', '--to', 'a@b.example', '--subject', 's', ...args], { fetchImpl: g, env });
     assert.equal(s.code, 1, args.join(' '));
     assert.match(s.err, /Ablage-Ordner|downloadDirs/);
   }
@@ -335,6 +335,10 @@ test('S244: Anzeigename gleich der Adresse ist erlaubt, nur dann darf er ein @ t
   assert.throws(() => addressList('a@b.example <c@evil.example>', 'to'), /keine Adresse/);
   assert.throws(() => addressList('"x a@b.example" <a@b.example>', 'to'), /keine Adresse/);
   assert.throws(() => addressList('"a@b.example" "a@b.example" <a@b.example>', 'to'), /keine Adresse/);
+  // Codex PR #18 P1: Kommentar in <> ist kein Teil der Adresse (Name zeigt „kunde(x)@…“, Empfänger kunde@…)
+  assert.throws(() => addressList('"kunde(comment)@firma.example" <kunde(comment)@firma.example>', 'to'), /keine Adresse/);
+  // Codex PR #18 P1: Unicode-Faltung (U+212A Kelvin → k) macht keine gleiche Mailbox
+  assert.throws(() => addressList('"kunde@firma.example" <\u212Aunde@firma.example>', 'to'), /keine Adresse/);
 });
 
 test('S244: Antwort auf eine Mail mit From „"x@y" <x@y>“ legt den Entwurf an (Ninas Fall 07.12.)', async (t) => {

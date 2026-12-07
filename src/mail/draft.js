@@ -23,11 +23,15 @@ function splitAddresses(t) {
 const QUOTES_OK = (a) => (a.match(/"/g) ?? []).length % 2 === 0;
 // Ausnahme zu N2 (S244 „Antwortadresse mit Adresse im Namen“): Gmail und viele Clients schreiben
 // „"kunde@firma.example" <kunde@firma.example>“. Ein @ im Anzeigenamen ist nur erlaubt, wenn der Name (ohne die
-// umschließenden Anführungszeichen, Groß/klein egal) genau die Adresse in <> ist; dann kann er nichts vortäuschen.
-const NAME_GLEICH_ADRESSE = /^(?:"([^"\\\r\n]+)"|([^\s"<>]+))\s*<([^\s@<>"]+@[^\s@<>"]+\.[A-Za-z]{2,})>$/;
+// umschließenden Anführungszeichen, ASCII-Groß/klein egal) genau die Adresse in <> ist; dann kann er nichts vortäuschen.
+// Nur schlichte ASCII-Adressen (Codex PR #18): keine Kommentare „(…)“, die in <> wegfallen, im Namen aber stehen
+// bleiben, und keine Unicode-Faltung (U+212A wird per toLowerCase zu „k“, ist aber eine andere Mailbox).
+const SCHLICHT = '[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,}';
+const NAME_GLEICH_ADRESSE = new RegExp(`^(?:"(${SCHLICHT})"|(${SCHLICHT}))\\s*<(${SCHLICHT})>$`);
+const asciiLower = (x) => x.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
 function nameIsAddress(a) {
   const m = NAME_GLEICH_ADRESSE.exec(a);
-  return !!m && (m[1] ?? m[2]).trim().toLowerCase() === m[3].toLowerCase();
+  return !!m && asciiLower(m[1] ?? m[2]) === asciiLower(m[3]);
 }
 /** Adressliste aus „a@b, c@d“ oder Array; wirft bei Zeilenumbruch oder ungültiger Adresse. */
 export function addressList(v, feld) {

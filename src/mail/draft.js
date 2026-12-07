@@ -36,16 +36,25 @@ const ats = (x) => (x.match(/@/g) ?? []).length;
 /** Ein Eintrag → geprüfte Form (unverändert oder nackte Adresse) oder null (abgelehnt). */
 function checkAddress(a) {
   // Backslash: splitAddresses kennt kein \", Mailprogramme schon („"a\" <kunde@x>, \"" <angreifer@y>“, reviewer PR #18)
-  if (/[\r\n\\]/.test(a) || !QUOTES_OK(a)) return null;
+  // Länge vor den Regexen (MIT_NAME ist bei langen Leerzeichen-Läufen quadratisch, Fable PR #19); Steuer- und
+  // Formatzeichen (Bidi U+202E dreht die Anzeige um) außer Tab gesperrt
+  if (a.length > 500 || /[\r\n\\]/.test(a) || /[\p{Cc}\p{Cf}]/u.test(a.replace(/\t/g, '')) || !QUOTES_OK(a)) return null;
   // Homoglyph-@ (U+FF20 ＠, U+FE6B ﹫ …): NFKC macht daraus „@“, die Prüfungen unten sähen es nicht (S245)
   if (ats(a.normalize('NFKC')) !== ats(a)) return null;
+  const ohneQuotes = a.replace(/"[^"]*"/g, '');
+  // , ; außerhalb von Anführungszeichen: als Array-Eintrag (kein Splitter) für Mailprogramme zwei Einträge (Fable PR #19)
+  if (/[,;]/.test(ohneQuotes)) return null;
   // Klammern außerhalb von Anführungszeichen sind RFC-Kommentare: „(a <kunde@x>, b) <angreifer@y>“ ist EIN Empfänger
-  // angreifer@, splitAddresses sähe zwei; „kunde(x)@firma“ ist kunde@firma (S245, Codex PR #18). Gesperrt statt Parser.
-  if (/[()]/.test(a.replace(/"[^"]*"/g, ''))) return null;
-  if (NACKT.test(a)) return a;
+  // angreifer@, splitAddresses sähe zwei; „kunde(x)@firma“ ist kunde@firma (S245, Codex PR #18). Kein Parser: nur
+  // ausgeglichene, nicht verschachtelte Kommentare im Namen (vor <>), dann fällt der Name weg; sonst gesperrt.
+  const kommentar = /[()]/.test(ohneQuotes);
+  if (kommentar && !/^[^()<>]*(?:\([^()<>]*\)[^()<>]*)*<[^()]*>$/.test(ohneQuotes)) return null;
+  if (NACKT.test(a)) return a.includes('=?') ? null : a;
   const m = MIT_NAME.exec(a);
   if (!m) return null;
   const [, name, addr] = m;
+  // Encoded-Word im Adressteil („=?…?=@evil“ zeigen manche Programme dekodiert, Mailsploit-Muster; Fable PR #19)
+  if (addr.includes('=?')) return null;
   if (name.includes('@')) {
     // @ im Namen nur als die Adresse selbst („"x@y" <x@y>“, „'x@y' <x@y>“, „"Florian (florian@x)" <florian@x>“, S244/
     // S245); jede andere Adresse im Namen sähe im Entwurf aus wie der Empfänger (S112 N2) → ablehnen.
@@ -57,7 +66,7 @@ function checkAddress(a) {
   // Encoded-Word (RFC 2047) zeigen Mailprogramme dekodiert, auch wo es nicht stehen dürfte („=?UTF-8?B?…?=“ kann
   // „kunde@firma“ sein). Die Gmail-API liefert Kopfzeilen schon dekodiert (gemessen 07.12.); kommt es trotzdem an
   // (Aufrufer, Anführungszeichen), wird der Name weggelassen (S245).
-  if (name.includes('=?')) return addr;
+  if (name.includes('=?') || kommentar) return addr;
   return a;
 }
 
@@ -120,9 +129,10 @@ export async function draftMail({ keyFile, mailbox, to = null, cc = [], subject 
     const b = await replyBase(keyFile, mailbox, replyTo, fetchImpl);
     reply = b.reply;
     if (!an) an = addressList(b.an.replace(/[\r\n]/g, ' '), 'to');
-    if (!an.length) throw new AccessReadError('Ausgangsmail ohne Absender; to angeben', { usage: true });
     if (betreff == null) betreff = /^\s*(re|aw|antw)\s*:/i.test(b.betreff) ? b.betreff : `Re: ${b.betreff}`;
   }
+  // auch ohne replyTo: „--to ,“ ergäbe sonst einen Entwurf ohne Empfänger (das Array ist truthy, Fable PR #19)
+  if (!an.length) throw new AccessReadError(reply ? 'Ausgangsmail ohne Absender; to angeben' : 'to: keine Adresse', { usage: true });
   const r = await createCheckedDraft({
     token: await token(keyFile, mailbox, GMAIL_COMPOSE, fetchImpl), expectedMailbox: mailbox, to: an, cc: kopie,
     subject: String(betreff).replace(/[\r\n]+/g, ' '), ...(typeof html === 'string' ? { html } : { text }), attachments, reply, fetchImpl,

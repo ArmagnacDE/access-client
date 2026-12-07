@@ -386,7 +386,6 @@ test('S245: Kommentar über die Trennstelle und Klammern außerhalb von Anführu
   const { addressList } = await import('../src/mail/draft.js');
   // nach RFC 5322 EIN Empfänger angreifer@ (Kommentar „(a <kunde@x>, b)“), unser Splitter sähe kunde@ und angreifer@
   assert.throws(() => addressList('(a <kunde@firma.example>, b) <angreifer@evil.example>', 'to'), /keine Adresse/);
-  assert.throws(() => addressList('Kunde (Firma) <kunde@firma.example>', 'to'), /keine Adresse/);
   assert.throws(() => addressList('kunde(x)@firma.example', 'to'), /keine Adresse/);
 });
 
@@ -414,4 +413,40 @@ test('S245 (Codex PR #19): Zeilenumbruch auch am Rand und , ; : [ ] in der Adres
   for (const x of ['Name <a,b@evil.example>', '=?UTF-8?Q?Kunde?= <a:b@evil.example>', 'a;b@evil.example', '<a[b]@evil.example>']) {
     assert.throws(() => addressList([x], 'to'), /keine Adresse/, x);
   }
+});
+
+test('S245 (Fable PR #19): ausgeglichener Kommentar im Namen → nackte Adresse; verschachtelt/offen gesperrt', async () => {
+  const { addressList } = await import('../src/mail/draft.js');
+  assert.deepEqual(addressList('Müller (Firma) <m@firma.example>', 'to'), ['m@firma.example']);
+  assert.deepEqual(addressList('Florian (florian@wagemut.example) <florian@wagemut.example>', 'to'), ['florian@wagemut.example']);
+  assert.throws(() => addressList('Florian (kunde@firma.example) <florian@wagemut.example>', 'to'), /keine Adresse/);
+  assert.throws(() => addressList('a ((b)) <m@firma.example>', 'to'), /keine Adresse/);
+  assert.throws(() => addressList('a (b <m@firma.example>', 'to'), /keine Adresse/);
+  assert.throws(() => addressList(['(a <kunde@firma.example>, b) <angreifer@evil.example>'], 'to'), /keine Adresse/);
+  // als Array: , ; im Namen außerhalb von Anführungszeichen wären für Mailprogramme zwei Einträge
+  assert.throws(() => addressList(['Kunde, Firma <a@evil.example>'], 'to'), /keine Adresse/);
+  assert.deepEqual(addressList(['"Kunde, Firma" <a@evil.example>'], 'to'), ['"Kunde, Firma" <a@evil.example>']);
+});
+
+test('S245 (Fable PR #19): Encoded-Word im Adressteil, Steuer-/Bidi-Zeichen und überlange Einträge gesperrt', async () => {
+  const { addressList } = await import('../src/mail/draft.js');
+  assert.throws(() => addressList('=?UTF-8?B?a3VuZGVAZmlybWEuZXhhbXBsZQ==?=@evil.example', 'to'), /keine Adresse/);
+  assert.throws(() => addressList('Kunde <=?utf-8?Q?kunde=40firma.example=00?=@evil.example>', 'to'), /keine Adresse/);
+  assert.throws(() => addressList('a\x01b@evil.example', 'to'), /keine Adresse/);
+  assert.throws(() => addressList('Kunde \u202E<ed.amrif@ofni.de>', 'to'), /keine Adresse/);
+  assert.throws(() => addressList('\u202Eed.amrif@ofni.de', 'to'), /keine Adresse/);
+  assert.deepEqual(addressList('"Max\tMuster" <m@firma.example>', 'to'), ['"Max\tMuster" <m@firma.example>']);
+  const t0 = Date.now();
+  assert.throws(() => addressList(`a${' '.repeat(80000)}b <m@firma.example>`, 'to'), /keine Adresse/);
+  assert.ok(Date.now() - t0 < 200, 'lange Eingabe ohne Regex-Laufzeit');
+});
+
+test('S245 (Fable PR #19 N1): to ohne Adresse (",", "", []) ohne replyTo legt keinen Entwurf an', async (t) => {
+  const { env } = setup(t);
+  const f = google();
+  for (const to of [',', ' ', ';;']) {
+    const r = await call(runMail, ['draft', '--from', 'hello', '--to', to, '--subject', 's', '--body', 'b'], { fetchImpl: f, env });
+    assert.notEqual(r.code, 0, to);
+  }
+  assert.equal(draftCalls(f).length, 0);
 });

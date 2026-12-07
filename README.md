@@ -396,6 +396,13 @@ mail-guard accept  --mailbox <adresse> --fingerprint "<abdruck>" [--state-dir <o
   `allowedScopes` (gemessen an der Token-Antwort, sonst per tokeninfo); neu `grantedScopesOf`, `assertScopesWithin`.
 - `op-vault`: das Präfix der zweiten Schreibweise ist Parameter (`schreibweisen(name, { prefix })`,
   `tresorSuche({ vaultGet, prefix })`); ohne Präfix gibt es nur die konfigurierte Schreibweise.
+- gehärtet (v1.11.0) `access-mail draft` / `draftMail` (S245 „Mail-Adressprüfung härten“): ein Anzeigename, der nur
+  die Adresse selbst enthält (`'x@y' <x@y>`, `"Florian (florian@x)" <florian@x>`, auch `"x@y" <x@y>`), wird auf die
+  nackte Adresse reduziert statt abgelehnt; ebenso ein Name mit Encoded-Word (`=?…?=`, Mailprogramme zeigen ihn
+  dekodiert; die Gmail-API liefert Kopfzeilen schon dekodiert). Neu gesperrt: Homoglyph-`@` wie `＠` (U+FF20) und
+  Klammern außerhalb von Anführungszeichen (RFC-Kommentar, z. B. `(a <kunde@x>, b) <angreifer@y>` ist ein einziger
+  Empfänger `angreifer@y`). `an` im Ergebnis und der Entwurf tragen die geprüfte Form; die Liste geht als Array an
+  `createCheckedDraft`.
 - behoben (v1.10.2) `access-mail draft` / `draftMail` (S244 „Antwortadresse mit Adresse im Namen“): eine Adresse wie
   `"kunde@firma.example" <kunde@firma.example>` wird angenommen; ein `@` im Anzeigenamen bleibt gesperrt, außer der Name
   (ohne Anführungszeichen, ASCII-Groß/klein egal) ist genau die Adresse in `<>` und eine schlichte ASCII-Adresse

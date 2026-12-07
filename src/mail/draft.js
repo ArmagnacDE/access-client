@@ -21,10 +21,26 @@ function splitAddresses(t) {
   return out;
 }
 const QUOTES_OK = (a) => (a.match(/"/g) ?? []).length % 2 === 0;
-/** Adressliste aus „a@b, c@d“ oder Array; wirft bei Zeilenumbruch oder ungültiger Adresse. */
+// Ausnahme zu N2 (S244 „Antwortadresse mit Adresse im Namen“): Gmail und viele Clients schreiben
+// „"kunde@firma.example" <kunde@firma.example>“. Ein @ im Anzeigenamen ist nur erlaubt, wenn der Name (ohne die
+// umschließenden Anführungszeichen, ASCII-Groß/klein egal) genau die Adresse in <> ist; dann kann er nichts vortäuschen.
+// Nur schlichte ASCII-Adressen (Codex PR #18): keine Kommentare „(…)“, die in <> wegfallen, im Namen aber stehen
+// bleiben, und keine Unicode-Faltung (U+212A wird per toLowerCase zu „k“, ist aber eine andere Mailbox).
+const SCHLICHT = '[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,}';
+const NAME_GLEICH_ADRESSE = new RegExp(`^(?:"(${SCHLICHT})"|(${SCHLICHT}))[ \\t]*<(${SCHLICHT})>$`);
+const asciiLower = (x) => x.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
+function nameIsAddress(a) {
+  const m = NAME_GLEICH_ADRESSE.exec(a);
+  return !!m && asciiLower(m[1] ?? m[2]) === asciiLower(m[3]);
+}
+/**
+ * Adressliste aus „a@b, c@d“ oder Array; wirft bei Zeilenumbruch oder ungültiger Adresse. Backslash ist gesperrt:
+ * splitAddresses kennt kein \", Mailprogramme schon („"a\" <kunde@x>, \"" <angreifer@y>“ wäre ein Empfänger
+ * angreifer@ mit der Kundenadresse im Namen, reviewer PR #18).
+ */
 export function addressList(v, feld) {
   const l = (Array.isArray(v) ? v : splitAddresses(String(v ?? ''))).map((x) => String(x).trim()).filter(Boolean);
-  for (const a of l) if (/[\r\n]/.test(a) || !QUOTES_OK(a) || !ADRESSE.test(a)) throw new AccessReadError(`${feld}: „${a.slice(0, 60).replace(/[\r\n]/g, '⏎')}“ ist keine Adresse`, { usage: true });
+  for (const a of l) if (/[\r\n\\]/.test(a) || !QUOTES_OK(a) || !(ADRESSE.test(a) || nameIsAddress(a))) throw new AccessReadError(`${feld}: „${a.slice(0, 60).replace(/[\r\n]/g, '⏎')}“ ist keine Adresse`, { usage: true });
   return l;
 }
 

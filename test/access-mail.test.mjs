@@ -325,3 +325,35 @@ test('reviewer S112 N1/N2/N12: Antwort auf eigene Mail geht an deren Empfänger;
   for (const w of ['constructor', 'toString']) assert.equal(resolveMailbox(c, w).email, `${w.toLowerCase()}@${DOM}`);
   assert.throws(() => resolveMailbox(c, '__proto__'), /ungültig/);
 });
+
+test('S244: Anzeigename gleich der Adresse ist erlaubt, nur dann darf er ein @ tragen', async () => {
+  const { addressList } = await import('../src/mail/draft.js');
+  assert.deepEqual(addressList('"a@b.example" <a@b.example>', 'to'), ['"a@b.example" <a@b.example>']);
+  assert.deepEqual(addressList('"florian@wagemut.example" <florian@wagemut.example>', 'to'), ['"florian@wagemut.example" <florian@wagemut.example>']);
+  assert.deepEqual(addressList('A@B.Example <a@b.example>', 'to'), ['A@B.Example <a@b.example>']);
+  assert.throws(() => addressList('"a@b.example" <c@evil.example>', 'to'), /keine Adresse/);
+  assert.throws(() => addressList('a@b.example <c@evil.example>', 'to'), /keine Adresse/);
+  assert.throws(() => addressList('"x a@b.example" <a@b.example>', 'to'), /keine Adresse/);
+  assert.throws(() => addressList('"a@b.example" "a@b.example" <a@b.example>', 'to'), /keine Adresse/);
+  // Codex PR #18 P1: Kommentar in <> ist kein Teil der Adresse (Name zeigt „kunde(x)@…“, Empfänger kunde@…)
+  assert.throws(() => addressList('"kunde(comment)@firma.example" <kunde(comment)@firma.example>', 'to'), /keine Adresse/);
+  // Codex PR #18 P1: Unicode-Faltung (U+212A Kelvin → k) macht keine gleiche Mailbox
+  assert.throws(() => addressList('"kunde@firma.example" <\u212Aunde@firma.example>', 'to'), /keine Adresse/);
+  // reviewer PR #18 (Bestand N2): \" im Quoted-String; nach RFC ein Empfänger angreifer@ mit der Kundenadresse im Namen
+  assert.throws(() => addressList('"a\\" <kunde@firma.example>, \\"" <angreifer@evil.example>', 'to'), /keine Adresse/);
+  assert.throws(() => addressList('"a@b.example"\u00A0<a@b.example>', 'to'), /keine Adresse/);
+});
+
+test('S244: Antwort auf eine Mail mit From „"x@y" <x@y>“ legt den Entwurf an (Ninas Fall 07.12.)', async (t) => {
+  const { env } = setup(t);
+  const f = google({ mails: {
+    a1b2c3d4: { labels: ['INBOX'], headers: { From: '"florian@wagemut.example" <florian@wagemut.example>', Subject: 'Frage', 'Message-ID': '<f@wagemut.example>' } },
+    a1b2c3d5: { labels: ['INBOX'], headers: { From: '"florian@wagemut.example" <angreifer@evil.example>', Subject: 'Frage', 'Message-ID': '<g@evil.example>' } },
+  } });
+  const r = await call(runMail, ['draft', '--from', 'mail', '--reply-to', 'a1b2c3d4', '--body', 'Antwort'], { fetchImpl: f, env });
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.json.an, ['"florian@wagemut.example" <florian@wagemut.example>']);
+  const s = await call(runMail, ['draft', '--from', 'mail', '--reply-to', 'a1b2c3d5', '--body', 'Antwort'], { fetchImpl: f, env });
+  assert.notEqual(s.code, 0);
+  assert.match(s.err, /keine Adresse/);
+});

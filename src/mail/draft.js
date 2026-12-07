@@ -8,8 +8,17 @@ import { getDelegatedToken } from '../google-auth.js';
 import { createCheckedDraft, emailOf, GMAIL_COMPOSE, GMAIL_READONLY, gmailGet, headerOf, msgIdList } from '../gmail.js';
 import { AccessReadError, delegationHint } from '../read/accounts.js';
 
-// Anzeigename ohne „@“: sonst sähe „kunde@firma <angreifer@x>“ im Entwurf aus wie die Kundenadresse (reviewer S112 N2)
-const ADRESSE = /^[^\s@<>"]+@[^\s@<>"]+\.[A-Za-z]{2,}$|^[^<>\r\n@]*<[^\s@<>"]+@[^\s@<>"]+\.[A-Za-z]{2,}>$/;
+// Prüfung je Eintrag (S112 N2, S244, S245 „Mail-Adressprüfung härten“). Ziel: was der Entwurf anzeigt, ist der echte
+// Empfänger. Eine Adresse mit Anzeigenamen „Name <adresse>“ bleibt nur, wenn der Name nichts vortäuschen kann; sonst
+// wird sie auf die nackte Adresse reduziert (zeigt nur den echten Empfänger) oder abgelehnt (Täuschungsversuch).
+// Ohne , ; : [ ]: als Array-Eintrag ginge „Name <a,b@x>“ am Splitter vorbei und wäre für Mailprogramme zwei Empfänger,
+// „a:b@x“ eine Gruppe (Codex PR #19).
+const ADDR = '[^\\s@<>"(),;:[\\]]+@[^\\s@<>"(),;:[\\]]+\\.[A-Za-z]{2,}';
+const NACKT = new RegExp(`^${ADDR}$`);
+const MIT_NAME = new RegExp(`^([^<>]*?)[ \\t]*<(${ADDR})>$`);
+// Nur schlichte ASCII-Adressen dürfen im Namen stehen (Codex PR #18): keine Unicode-Faltung (U+212A wird per
+// toLowerCase zu „k“, ist aber eine andere Mailbox).
+const SCHLICHT = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$/;
 /** An Komma/Semikolon trennen, aber nicht in Anführungszeichen („"Doe, Jane" <j@x>“, Codex S112 #4). */
 function splitAddresses(t) {
   const out = []; let cur = ''; let quoted = false;
@@ -21,27 +30,60 @@ function splitAddresses(t) {
   return out;
 }
 const QUOTES_OK = (a) => (a.match(/"/g) ?? []).length % 2 === 0;
-// Ausnahme zu N2 (S244 „Antwortadresse mit Adresse im Namen“): Gmail und viele Clients schreiben
-// „"kunde@firma.example" <kunde@firma.example>“. Ein @ im Anzeigenamen ist nur erlaubt, wenn der Name (ohne die
-// umschließenden Anführungszeichen, ASCII-Groß/klein egal) genau die Adresse in <> ist; dann kann er nichts vortäuschen.
-// Nur schlichte ASCII-Adressen (Codex PR #18): keine Kommentare „(…)“, die in <> wegfallen, im Namen aber stehen
-// bleiben, und keine Unicode-Faltung (U+212A wird per toLowerCase zu „k“, ist aber eine andere Mailbox).
-const SCHLICHT = '[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,}';
-const NAME_GLEICH_ADRESSE = new RegExp(`^(?:"(${SCHLICHT})"|(${SCHLICHT}))[ \\t]*<(${SCHLICHT})>$`);
 const asciiLower = (x) => x.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
-function nameIsAddress(a) {
-  const m = NAME_GLEICH_ADRESSE.exec(a);
-  return !!m && asciiLower(m[1] ?? m[2]) === asciiLower(m[3]);
+const ats = (x) => (x.match(/@/g) ?? []).length;
+
+/** Ein Eintrag → geprüfte Form (unverändert oder nackte Adresse) oder null (abgelehnt). */
+function checkAddress(a) {
+  // Backslash: splitAddresses kennt kein \", Mailprogramme schon („"a\" <kunde@x>, \"" <angreifer@y>“, reviewer PR #18)
+  // Länge vor den Regexen (MIT_NAME ist bei langen Leerzeichen-Läufen quadratisch, Fable PR #19); Steuer- und
+  // Formatzeichen (Bidi U+202E dreht die Anzeige um) außer Tab gesperrt
+  if (a.length > 500 || /[\r\n\\]/.test(a) || /[\p{Cc}\p{Cf}]/u.test(a.replace(/\t/g, '')) || !QUOTES_OK(a)) return null;
+  // Homoglyph-@ (U+FF20 ＠, U+FE6B ﹫ …): NFKC macht daraus „@“, die Prüfungen unten sähen es nicht (S245)
+  if (ats(a.normalize('NFKC')) !== ats(a)) return null;
+  const ohneQuotes = a.replace(/"[^"]*"/g, '');
+  // , ; außerhalb von Anführungszeichen: als Array-Eintrag (kein Splitter) für Mailprogramme zwei Einträge (Fable PR #19)
+  if (/[,;]/.test(ohneQuotes)) return null;
+  // Klammern außerhalb von Anführungszeichen sind RFC-Kommentare: „(a <kunde@x>, b) <angreifer@y>“ ist EIN Empfänger
+  // angreifer@, splitAddresses sähe zwei; „kunde(x)@firma“ ist kunde@firma (S245, Codex PR #18). Kein Parser: nur
+  // ausgeglichene, nicht verschachtelte Kommentare im Namen (vor <>), dann fällt der Name weg; sonst gesperrt.
+  const kommentar = /[()]/.test(ohneQuotes);
+  if (kommentar && !/^[^()<>]*(?:\([^()<>]*\)[^()<>]*)*<[^()]*>$/.test(ohneQuotes)) return null;
+  if (NACKT.test(a)) return a.includes('=?') ? null : a;
+  const m = MIT_NAME.exec(a);
+  if (!m) return null;
+  const [, name, addr] = m;
+  // Encoded-Word im Adressteil („=?…?=@evil“ zeigen manche Programme dekodiert, Mailsploit-Muster; Fable PR #19)
+  if (addr.includes('=?')) return null;
+  if (name.includes('@')) {
+    // @ im Namen nur als die Adresse selbst („"x@y" <x@y>“, „'x@y' <x@y>“, „"Florian (florian@x)" <florian@x>“, S244/
+    // S245); jede andere Adresse im Namen sähe im Entwurf aus wie der Empfänger (S112 N2) → ablehnen.
+    const tokens = name.match(/[^\s"'()<>,;:[\]]+@[^\s"'()<>,;:[\]]+/g) ?? [];
+    const ok = SCHLICHT.test(addr) && tokens.length === ats(name)
+      && tokens.every((x) => SCHLICHT.test(x) && asciiLower(x) === asciiLower(addr));
+    return ok ? addr : null;
+  }
+  // Encoded-Word (RFC 2047) zeigen Mailprogramme dekodiert, auch wo es nicht stehen dürfte („=?UTF-8?B?…?=“ kann
+  // „kunde@firma“ sein). Die Gmail-API liefert Kopfzeilen schon dekodiert (gemessen 07.12.); kommt es trotzdem an
+  // (Aufrufer, Anführungszeichen), wird der Name weggelassen (S245).
+  if (name.includes('=?') || kommentar) return addr;
+  return a;
 }
+
 /**
- * Adressliste aus „a@b, c@d“ oder Array; wirft bei Zeilenumbruch oder ungültiger Adresse. Backslash ist gesperrt:
- * splitAddresses kennt kein \", Mailprogramme schon („"a\" <kunde@x>, \"" <angreifer@y>“ wäre ein Empfänger
- * angreifer@ mit der Kundenadresse im Namen, reviewer PR #18).
+ * Adressliste aus „a@b, c@d“ oder Array → geprüfte Einträge (je unverändert oder auf die nackte Adresse reduziert);
+ * wirft bei Zeilenumbruch, Backslash, Kommentar oder ungültiger bzw. täuschender Adresse.
  */
 export function addressList(v, feld) {
-  const l = (Array.isArray(v) ? v : splitAddresses(String(v ?? ''))).map((x) => String(x).trim()).filter(Boolean);
-  for (const a of l) if (/[\r\n\\]/.test(a) || !QUOTES_OK(a) || !(ADRESSE.test(a) || nameIsAddress(a))) throw new AccessReadError(`${feld}: „${a.slice(0, 60).replace(/[\r\n]/g, '⏎')}“ ist keine Adresse`, { usage: true });
-  return l;
+  const roh = (Array.isArray(v) ? v : splitAddresses(String(v ?? ''))).map((x) => String(x));
+  // Zeilenumbruch vor dem Trimmen prüfen, sonst fiele er am Rand still weg (Codex PR #19)
+  const umbruch = roh.find((x) => /[\r\n]/.test(x));
+  if (umbruch != null) throw new AccessReadError(`${feld}: „${umbruch.trim().slice(0, 60).replace(/[\r\n]/g, '⏎')}“ ist keine Adresse`, { usage: true });
+  return roh.map((x) => x.trim()).filter(Boolean).map((a) => {
+    const r = checkAddress(a);
+    if (r == null) throw new AccessReadError(`${feld}: „${a.slice(0, 60).replace(/[\r\n]/g, '⏎')}“ ist keine Adresse`, { usage: true });
+    return r;
+  });
 }
 
 async function token(keyFile, mailbox, scope, fetchImpl) {
@@ -87,11 +129,12 @@ export async function draftMail({ keyFile, mailbox, to = null, cc = [], subject 
     const b = await replyBase(keyFile, mailbox, replyTo, fetchImpl);
     reply = b.reply;
     if (!an) an = addressList(b.an.replace(/[\r\n]/g, ' '), 'to');
-    if (!an.length) throw new AccessReadError('Ausgangsmail ohne Absender; to angeben', { usage: true });
     if (betreff == null) betreff = /^\s*(re|aw|antw)\s*:/i.test(b.betreff) ? b.betreff : `Re: ${b.betreff}`;
   }
+  // auch ohne replyTo: „--to ,“ ergäbe sonst einen Entwurf ohne Empfänger (das Array ist truthy, Fable PR #19)
+  if (!an.length) throw new AccessReadError(reply ? 'Ausgangsmail ohne Absender; to angeben' : 'to: keine Adresse', { usage: true });
   const r = await createCheckedDraft({
-    token: await token(keyFile, mailbox, GMAIL_COMPOSE, fetchImpl), expectedMailbox: mailbox, to: an.join(', '), cc: kopie,
+    token: await token(keyFile, mailbox, GMAIL_COMPOSE, fetchImpl), expectedMailbox: mailbox, to: an, cc: kopie,
     subject: String(betreff).replace(/[\r\n]+/g, ' '), ...(typeof html === 'string' ? { html } : { text }), attachments, reply, fetchImpl,
   });
   return {

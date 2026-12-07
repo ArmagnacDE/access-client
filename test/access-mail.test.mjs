@@ -326,22 +326,25 @@ test('reviewer S112 N1/N2/N12: Antwort auf eigene Mail geht an deren Empfänger;
   assert.throws(() => resolveMailbox(c, '__proto__'), /ungültig/);
 });
 
-test('S244: Anzeigename gleich der Adresse ist erlaubt, nur dann darf er ein @ tragen', async () => {
+test('S244/S245: Anzeigename gleich der Adresse ist erlaubt (reduziert auf die Adresse), nur dann darf er ein @ tragen', async () => {
   const { addressList } = await import('../src/mail/draft.js');
-  assert.deepEqual(addressList('"a@b.example" <a@b.example>', 'to'), ['"a@b.example" <a@b.example>']);
-  assert.deepEqual(addressList('"florian@wagemut.example" <florian@wagemut.example>', 'to'), ['"florian@wagemut.example" <florian@wagemut.example>']);
-  assert.deepEqual(addressList('A@B.Example <a@b.example>', 'to'), ['A@B.Example <a@b.example>']);
+  assert.deepEqual(addressList('"a@b.example" <a@b.example>', 'to'), ['a@b.example']);
+  assert.deepEqual(addressList('"florian@wagemut.example" <florian@wagemut.example>', 'to'), ['florian@wagemut.example']);
+  assert.deepEqual(addressList('A@B.Example <a@b.example>', 'to'), ['a@b.example']);
   assert.throws(() => addressList('"a@b.example" <c@evil.example>', 'to'), /keine Adresse/);
   assert.throws(() => addressList('a@b.example <c@evil.example>', 'to'), /keine Adresse/);
-  assert.throws(() => addressList('"x a@b.example" <a@b.example>', 'to'), /keine Adresse/);
-  assert.throws(() => addressList('"a@b.example" "a@b.example" <a@b.example>', 'to'), /keine Adresse/);
+  // S245: weitere Wörter neben der Adresse selbst täuschen nichts vor, der Name fällt weg
+  assert.deepEqual(addressList('"x a@b.example" <a@b.example>', 'to'), ['a@b.example']);
+  assert.deepEqual(addressList('"a@b.example" "a@b.example" <a@b.example>', 'to'), ['a@b.example']);
   // Codex PR #18 P1: Kommentar in <> ist kein Teil der Adresse (Name zeigt „kunde(x)@…“, Empfänger kunde@…)
   assert.throws(() => addressList('"kunde(comment)@firma.example" <kunde(comment)@firma.example>', 'to'), /keine Adresse/);
   // Codex PR #18 P1: Unicode-Faltung (U+212A Kelvin → k) macht keine gleiche Mailbox
   assert.throws(() => addressList('"kunde@firma.example" <\u212Aunde@firma.example>', 'to'), /keine Adresse/);
   // reviewer PR #18 (Bestand N2): \" im Quoted-String; nach RFC ein Empfänger angreifer@ mit der Kundenadresse im Namen
   assert.throws(() => addressList('"a\\" <kunde@firma.example>, \\"" <angreifer@evil.example>', 'to'), /keine Adresse/);
-  assert.throws(() => addressList('"a@b.example"\u00A0<a@b.example>', 'to'), /keine Adresse/);
+  // S245: NBSP vor <> gehört zum Namen; der fällt weg, Empfänger bleibt die Adresse in <>
+  assert.deepEqual(addressList('"a@b.example"\u00A0<a@b.example>', 'to'), ['a@b.example']);
+  assert.throws(() => addressList('"a@b.example"\u00A0<c@evil.example>', 'to'), /keine Adresse/);
 });
 
 test('S244: Antwort auf eine Mail mit From „"x@y" <x@y>“ legt den Entwurf an (Ninas Fall 07.12.)', async (t) => {
@@ -352,8 +355,98 @@ test('S244: Antwort auf eine Mail mit From „"x@y" <x@y>“ legt den Entwurf an
   } });
   const r = await call(runMail, ['draft', '--from', 'mail', '--reply-to', 'a1b2c3d4', '--body', 'Antwort'], { fetchImpl: f, env });
   assert.equal(r.code, 0, r.err);
-  assert.deepEqual(r.json.an, ['"florian@wagemut.example" <florian@wagemut.example>']);
+  assert.deepEqual(r.json.an, ['florian@wagemut.example']);
   const s = await call(runMail, ['draft', '--from', 'mail', '--reply-to', 'a1b2c3d5', '--body', 'Antwort'], { fetchImpl: f, env });
   assert.notEqual(s.code, 0);
   assert.match(s.err, /keine Adresse/);
+});
+
+test('S245: legitime Namen mit der Adresse selbst werden auf die nackte Adresse reduziert', async () => {
+  const { addressList } = await import('../src/mail/draft.js');
+  assert.deepEqual(addressList("'florian@wagemut.example' <florian@wagemut.example>", 'to'), ['florian@wagemut.example']);
+  assert.deepEqual(addressList('"Florian (florian@wagemut.example)" <florian@wagemut.example>', 'to'), ['florian@wagemut.example']);
+  assert.deepEqual(addressList('"Florian Florian@Wagemut.example" <florian@wagemut.example>', 'to'), ['florian@wagemut.example']);
+  // Name ohne @ bleibt wie gehabt
+  assert.deepEqual(addressList('"Doe, Jane" <jane@example.org>', 'to'), ['"Doe, Jane" <jane@example.org>']);
+  // fremde Adresse im Namen bleibt gesperrt (N2), auch neben der eigenen
+  assert.throws(() => addressList('"Florian (kunde@firma.example)" <florian@wagemut.example>', 'to'), /keine Adresse/);
+  assert.throws(() => addressList('"florian@wagemut.example kunde@firma.example" <florian@wagemut.example>', 'to'), /keine Adresse/);
+  assert.throws(() => addressList('"kunde@ firma.example" <florian@wagemut.example>', 'to'), /keine Adresse/);
+});
+
+test('S245: Encoded-Word im Anzeigenamen wird nicht durchgereicht (Mailprogramme zeigen es dekodiert)', async () => {
+  const { addressList } = await import('../src/mail/draft.js');
+  const ew = `=?UTF-8?B?${Buffer.from('kunde@firma.example', 'utf8').toString('base64')}?=`;
+  assert.deepEqual(addressList(`${ew} <angreifer@evil.example>`, 'to'), ['angreifer@evil.example']);
+  assert.deepEqual(addressList(`"${ew}" <angreifer@evil.example>`, 'to'), ['angreifer@evil.example']);
+  assert.deepEqual(addressList('=?ISO-8859-1?Q?M=FCller?= <m@firma.example>', 'to'), ['m@firma.example']);
+});
+
+test('S245: Kommentar über die Trennstelle und Klammern außerhalb von Anführungszeichen gesperrt', async () => {
+  const { addressList } = await import('../src/mail/draft.js');
+  // nach RFC 5322 EIN Empfänger angreifer@ (Kommentar „(a <kunde@x>, b)“), unser Splitter sähe kunde@ und angreifer@
+  assert.throws(() => addressList('(a <kunde@firma.example>, b) <angreifer@evil.example>', 'to'), /keine Adresse/);
+  assert.throws(() => addressList('kunde(x)@firma.example', 'to'), /keine Adresse/);
+});
+
+test('S245: Homoglyph-@ (U+FF20, U+FE6B) im Namen gesperrt', async () => {
+  const { addressList } = await import('../src/mail/draft.js');
+  assert.throws(() => addressList('"kunde＠firma.example" <angreifer@evil.example>', 'to'), /keine Adresse/);
+  assert.throws(() => addressList('kunde﹫firma.example <angreifer@evil.example>', 'to'), /keine Adresse/);
+  assert.throws(() => addressList('"kunde＠firma.example" <kunde@firma.example>', 'to'), /keine Adresse/);
+});
+
+test('S245: draftMail gibt die geprüfte Liste weiter; reduzierte Adresse steht so im Entwurf', async (t) => {
+  const { env } = setup(t);
+  const f = google();
+  const r = await call(runMail, ['draft', '--from', 'hello', '--to', "'a@b.example' <a@b.example>, \"Doe, Jane\" <jane@example.org>", '--subject', 's', '--body', 'b'], { fetchImpl: f, env });
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.json.an, ['a@b.example', '"Doe, Jane" <jane@example.org>']);
+  assert.match(rawOf(draftCalls(f)[0]), /^To: a@b\.example, "Doe, Jane" <jane@example\.org>\r$/m);
+});
+
+test('S245 (Codex PR #19): Zeilenumbruch auch am Rand und , ; : [ ] in der Adresse gesperrt (auch als Array)', async () => {
+  const { addressList } = await import('../src/mail/draft.js');
+  assert.throws(() => addressList('\na@example.org', 'to'), /keine Adresse/);
+  assert.throws(() => addressList(['a@example.org\r'], 'to'), /keine Adresse/);
+  // als Array kein Splitter: „a,b@…“ in <> läsen Mailprogramme als zwei Empfänger, „a:b@…“ als Gruppe
+  for (const x of ['Name <a,b@evil.example>', '=?UTF-8?Q?Kunde?= <a:b@evil.example>', 'a;b@evil.example', '<a[b]@evil.example>']) {
+    assert.throws(() => addressList([x], 'to'), /keine Adresse/, x);
+  }
+});
+
+test('S245 (Fable PR #19): ausgeglichener Kommentar im Namen → nackte Adresse; verschachtelt/offen gesperrt', async () => {
+  const { addressList } = await import('../src/mail/draft.js');
+  assert.deepEqual(addressList('Müller (Firma) <m@firma.example>', 'to'), ['m@firma.example']);
+  assert.deepEqual(addressList('Florian (florian@wagemut.example) <florian@wagemut.example>', 'to'), ['florian@wagemut.example']);
+  assert.throws(() => addressList('Florian (kunde@firma.example) <florian@wagemut.example>', 'to'), /keine Adresse/);
+  assert.throws(() => addressList('a ((b)) <m@firma.example>', 'to'), /keine Adresse/);
+  assert.throws(() => addressList('a (b <m@firma.example>', 'to'), /keine Adresse/);
+  assert.throws(() => addressList(['(a <kunde@firma.example>, b) <angreifer@evil.example>'], 'to'), /keine Adresse/);
+  // als Array: , ; im Namen außerhalb von Anführungszeichen wären für Mailprogramme zwei Einträge
+  assert.throws(() => addressList(['Kunde, Firma <a@evil.example>'], 'to'), /keine Adresse/);
+  assert.deepEqual(addressList(['"Kunde, Firma" <a@evil.example>'], 'to'), ['"Kunde, Firma" <a@evil.example>']);
+});
+
+test('S245 (Fable PR #19): Encoded-Word im Adressteil, Steuer-/Bidi-Zeichen und überlange Einträge gesperrt', async () => {
+  const { addressList } = await import('../src/mail/draft.js');
+  assert.throws(() => addressList('=?UTF-8?B?a3VuZGVAZmlybWEuZXhhbXBsZQ==?=@evil.example', 'to'), /keine Adresse/);
+  assert.throws(() => addressList('Kunde <=?utf-8?Q?kunde=40firma.example=00?=@evil.example>', 'to'), /keine Adresse/);
+  assert.throws(() => addressList('a\x01b@evil.example', 'to'), /keine Adresse/);
+  assert.throws(() => addressList('Kunde \u202E<ed.amrif@ofni.de>', 'to'), /keine Adresse/);
+  assert.throws(() => addressList('\u202Eed.amrif@ofni.de', 'to'), /keine Adresse/);
+  assert.deepEqual(addressList('"Max\tMuster" <m@firma.example>', 'to'), ['"Max\tMuster" <m@firma.example>']);
+  const t0 = Date.now();
+  assert.throws(() => addressList(`a${' '.repeat(80000)}b <m@firma.example>`, 'to'), /keine Adresse/);
+  assert.ok(Date.now() - t0 < 200, 'lange Eingabe ohne Regex-Laufzeit');
+});
+
+test('S245 (Fable PR #19 N1): to ohne Adresse (",", "", []) ohne replyTo legt keinen Entwurf an', async (t) => {
+  const { env } = setup(t);
+  const f = google();
+  for (const to of [',', ' ', ';;']) {
+    const r = await call(runMail, ['draft', '--from', 'hello', '--to', to, '--subject', 's', '--body', 'b'], { fetchImpl: f, env });
+    assert.notEqual(r.code, 0, to);
+  }
+  assert.equal(draftCalls(f).length, 0);
 });

@@ -21,10 +21,18 @@ function splitAddresses(t) {
   return out;
 }
 const QUOTES_OK = (a) => (a.match(/"/g) ?? []).length % 2 === 0;
+// Ausnahme zu N2 (S244 „Antwortadresse mit Adresse im Namen“): Gmail und viele Clients schreiben
+// „"kunde@firma.example" <kunde@firma.example>“. Ein @ im Anzeigenamen ist nur erlaubt, wenn der Name (ohne die
+// umschließenden Anführungszeichen, Groß/klein egal) genau die Adresse in <> ist; dann kann er nichts vortäuschen.
+const NAME_GLEICH_ADRESSE = /^(?:"([^"\\\r\n]+)"|([^\s"<>]+))\s*<([^\s@<>"]+@[^\s@<>"]+\.[A-Za-z]{2,})>$/;
+function nameIsAddress(a) {
+  const m = NAME_GLEICH_ADRESSE.exec(a);
+  return !!m && (m[1] ?? m[2]).trim().toLowerCase() === m[3].toLowerCase();
+}
 /** Adressliste aus „a@b, c@d“ oder Array; wirft bei Zeilenumbruch oder ungültiger Adresse. */
 export function addressList(v, feld) {
   const l = (Array.isArray(v) ? v : splitAddresses(String(v ?? ''))).map((x) => String(x).trim()).filter(Boolean);
-  for (const a of l) if (/[\r\n]/.test(a) || !QUOTES_OK(a) || !ADRESSE.test(a)) throw new AccessReadError(`${feld}: „${a.slice(0, 60).replace(/[\r\n]/g, '⏎')}“ ist keine Adresse`, { usage: true });
+  for (const a of l) if (/[\r\n]/.test(a) || !QUOTES_OK(a) || !(ADRESSE.test(a) || nameIsAddress(a))) throw new AccessReadError(`${feld}: „${a.slice(0, 60).replace(/[\r\n]/g, '⏎')}“ ist keine Adresse`, { usage: true });
   return l;
 }
 

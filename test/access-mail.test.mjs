@@ -155,7 +155,7 @@ test('draft --from außerhalb der Domain oder unbekanntes echtes Konto: nichts a
   assert.equal(r.code, 1);
   assert.equal(f.log.length, 0, 'kein Netzzugriff');
   const g = google();
-  const s = await call(runMail, ['draft', '--from', 'belege', '--to', 'x@y.example', '--subject', 's', '--body', 'b'], { fetchImpl: g, env });
+  const s = await call(runMail, ['draft', '--from', 'belege', '--to', 'x@y.example', '--subject', 's', '--body', 'b'], { fetchImpl: f, env });
   assert.equal(s.code, 1);
   assert.match(s.err, /kein eigenes Postfach|Alias|invalid_grant/);
   assert.equal(draftCalls(g).length, 0);
@@ -202,7 +202,7 @@ test('draft --attach und --body-file nur aus den Ablage-Ordnern; Anhang als mult
   // Schlüsseldatei liegt außerhalb der Ablage: weder als Anhang noch als Text
   const g = google();
   for (const args of [['--attach', path.join(dir, 'sa-mail-test.json'), '--body', 'x'], ['--body-file', path.join(dir, 'sa-mail-test.json')]]) {
-    const s = await call(runMail, ['draft', '--from', 'sascha', '--to', 'a@b.example', '--subject', 's', ...args], { fetchImpl: g, env });
+    const s = await call(runMail, ['draft', '--from', 'sascha', '--to', 'a@b.example', '--subject', 's', ...args], { fetchImpl: f, env });
     assert.equal(s.code, 1, args.join(' '));
     assert.match(s.err, /Ablage-Ordner|downloadDirs/);
   }
@@ -324,4 +324,29 @@ test('reviewer S112 N1/N2/N12: Antwort auf eigene Mail geht an deren Empfänger;
   const c = validateConfig(KONFIG);
   for (const w of ['constructor', 'toString']) assert.equal(resolveMailbox(c, w).email, `${w.toLowerCase()}@${DOM}`);
   assert.throws(() => resolveMailbox(c, '__proto__'), /ungültig/);
+});
+
+test('S244: Anzeigename gleich der Adresse ist erlaubt, nur dann darf er ein @ tragen', async () => {
+  const { addressList } = await import('../src/mail/draft.js');
+  assert.deepEqual(addressList('"a@b.example" <a@b.example>', 'to'), ['"a@b.example" <a@b.example>']);
+  assert.deepEqual(addressList('"florian@wagemut.com" <florian@wagemut.com>', 'to'), ['"florian@wagemut.com" <florian@wagemut.com>']);
+  assert.deepEqual(addressList('A@B.Example <a@b.example>', 'to'), ['A@B.Example <a@b.example>']);
+  assert.throws(() => addressList('"a@b.example" <c@evil.example>', 'to'), /keine Adresse/);
+  assert.throws(() => addressList('a@b.example <c@evil.example>', 'to'), /keine Adresse/);
+  assert.throws(() => addressList('"x a@b.example" <a@b.example>', 'to'), /keine Adresse/);
+  assert.throws(() => addressList('"a@b.example" "a@b.example" <a@b.example>', 'to'), /keine Adresse/);
+});
+
+test('S244: Antwort auf eine Mail mit From „"x@y" <x@y>“ legt den Entwurf an (Ninas Fall 07.12.)', async (t) => {
+  const { env } = setup(t);
+  const f = google({ mails: {
+    a1b2c3d4: { labels: ['INBOX'], headers: { From: '"florian@wagemut.example" <florian@wagemut.example>', Subject: 'Frage', 'Message-ID': '<f@wagemut.example>' } },
+    a1b2c3d5: { labels: ['INBOX'], headers: { From: '"florian@wagemut.example" <angreifer@evil.example>', Subject: 'Frage', 'Message-ID': '<g@evil.example>' } },
+  } });
+  const r = await call(runMail, ['draft', '--from', 'mail', '--reply-to', 'a1b2c3d4', '--body', 'Antwort'], { fetchImpl: f, env });
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.json.an, ['"florian@wagemut.example" <florian@wagemut.example>']);
+  const s = await call(runMail, ['draft', '--from', 'mail', '--reply-to', 'a1b2c3d5', '--body', 'Antwort'], { fetchImpl: f, env });
+  assert.notEqual(s.code, 0);
+  assert.match(s.err, /keine Adresse/);
 });

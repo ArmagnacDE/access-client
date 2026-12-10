@@ -91,6 +91,9 @@ ist laut Google-Doku (oauth2/service-account, Fehlertabelle) ein Konfigurationsf
 mit „(3 Versuche)“, nach einem bleibt sie wörtlich wie bisher. `getDelegatedToken` und `getServiceAccountToken` nehmen
 optional `retryDelaysMs` (Tests: `[0, 0]`; `[]` heißt ein Versuch). Anlass (S337 „Restpunkte nach S129“): Die
 Bestellkette brach 26.11.–10.12.2026 sechsmal bei ~463 Läufen am Token-Endpunkt ab, der nächste Lauf ging jeweils durch.
+Abgedeckt sind davon die drei `internal_failure`; die drei `unauthorized_client` bleiben bewusst ohne Wiederholung.
+Höchstens fünf Pausen zählen (längere Listen werden gekürzt). Wirksam in einem nutzenden Repo erst mit dem Tag-Pin
+`#v1.12.0`.
 
 ## Google-Dienstkonto-Schlüssel als Wert (ab v1.8.0)
 

@@ -195,13 +195,14 @@ function ausDateiLesen(datei) {
 }
 
 /** Pausen zwischen den Versuchen des Dienstkonto-Token-Abrufs (S337 „Restpunkte nach S129“): drei Versuche, 1 s und 3 s
- *  dazwischen. Anlass: Die Bestellkette brach 26.11.–10.12. sechsmal bei ~463 Läufen am Token-Endpunkt ab
- *  (internal_failure, unauthorized_client), der nächste Lauf ging jeweils durch. */
+ *  dazwischen. Anlass: Die Bestellkette brach 26.11.–10.12. sechsmal bei ~463 Läufen am Token-Endpunkt ab, der nächste
+ *  Lauf ging jeweils durch. Abgedeckt sind die 3× internal_failure; die 3× unauthorized_client bleiben (siehe unten). */
 export const TOKEN_RETRY_DELAYS_MS = Object.freeze([1000, 3000]);
 const warte = (ms) => new Promise((r) => setTimeout(r, ms));
 /** Vorübergehend sind Netzfehler und Zeitlimit (nicht: Redirect, das ist Netz- oder Proxy-Konfiguration), HTTP 5xx,
- *  408 und 429 sowie error internal_failure, server_error und temporarily_unavailable, gleich mit welchem Status: wie
- *  Googles eigene Bibliothek (google-auth-library-python, google/oauth2/_client.py, Stand 10.12.2026). Alles andere ist
+ *  408 und 429 sowie error internal_failure, server_error und temporarily_unavailable, gleich mit welchem Status. Die
+ *  Fehlercodes sind die von google-auth-library-python (google/oauth2/_client.py, Stand 10.12.2026); deren Statusliste
+ *  ist enger (500, 503, 504, 408, 429), hier gilt jedes 5xx, für einen Token-Abruf unschädlich. Alles andere ist
  *  dauerhaft und bricht sofort ab, auch unauthorized_client: laut Google-Doku (oauth2/service-account, Fehlertabelle)
  *  ein Konfigurationsfehler der domänenweiten Delegierung, und Googles Bibliotheken wiederholen ihn nicht (S337). */
 const VORUEBERGEHENDE_FEHLER = new Set(['internal_failure', 'server_error', 'temporarily_unavailable']);
@@ -211,7 +212,8 @@ const statusVoruebergehend = (status) => status >= 500 || status === 429 || stat
  *  retryDelaysMs: Pausen vor dem 2., 3., … Versuch (Tests: [0, 0]); die Anzahl der Versuche ist Länge + 1. */
 async function serviceAccountToken(quelle, opts, fetchImpl = fetch, retryDelaysMs = TOKEN_RETRY_DELAYS_MS) {
   const sa = quelle.sa ?? ausDateiLesen(quelle.datei);
-  const pausen = Array.isArray(retryDelaysMs) ? retryDelaysMs : TOKEN_RETRY_DELAYS_MS;
+  // Höchstens 5 Pausen (6 Versuche): eine versehentlich riesige Liste darf den Endpunkt nicht dauerbefeuern.
+  const pausen = (Array.isArray(retryDelaysMs) ? retryDelaysMs : TOKEN_RETRY_DELAYS_MS).slice(0, 5);
   for (let i = 0; ; i++) {
     const nochEiner = i < pausen.length;
     // Eine Meldung nach mehreren Versuchen sagt das; nach einem Versuch bleibt sie wörtlich wie bisher (Katalog, Logs).

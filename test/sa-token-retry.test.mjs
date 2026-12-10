@@ -94,7 +94,28 @@ test('unauthorized_client → kein zweiter Versuch (laut Google-Doku Konfigurati
   assert.equal(f.anzahl(), 1);
 });
 
-test('Pausen: Standard 1 s und 3 s, nie über drei Versuche hinaus', async () => {
+test('Pausen: Standard 1 s und 3 s', async () => {
   const { TOKEN_RETRY_DELAYS_MS } = await laden('pausen');
   assert.deepEqual(TOKEN_RETRY_DELAYS_MS, [1000, 3000]);
+});
+
+test('retryDelaysMs: [] → ein Versuch, Meldung wörtlich wie bisher; riesige Liste → höchstens 6 Versuche', async () => {
+  const { getDelegatedToken } = await laden('leer');
+  const f = folge(fehler(500, 'internal_failure'));
+  await assert.rejects(getDelegatedToken({ key, ...p, retryDelaysMs: [], fetchImpl: f.fetchImpl }),
+    (e) => e.message === 'Google-Dienstkonto-Anmeldung fehlgeschlagen: internal_failure');
+  assert.equal(f.anzahl(), 1);
+  const g = folge(fehler(500, 'internal_failure'));
+  await assert.rejects(getDelegatedToken({ key, ...p, retryDelaysMs: new Array(1000).fill(0), fetchImpl: g.fetchImpl }), /6 Versuche/);
+  assert.equal(g.anzahl(), 6);
+});
+
+test('200 ohne access_token → kein zweiter Versuch; erst vorübergehend, dann dauerhaft → „(2 Versuche)“', async () => {
+  const { getDelegatedToken } = await laden('200leer');
+  const f = folge({ ok: true, status: 200, json: async () => ({ expires_in: 3600 }) }, ok());
+  await assert.rejects(getDelegatedToken({ key, ...p, fetchImpl: f.fetchImpl }), /ohne gültiges access_token/);
+  assert.equal(f.anzahl(), 1);
+  const g = folge(fehler(500, 'internal_failure'), fehler(400, 'invalid_grant'));
+  await assert.rejects(getDelegatedToken({ key, ...p, fetchImpl: g.fetchImpl }), /fehlgeschlagen: invalid_grant \(2 Versuche\)$/);
+  assert.equal(g.anzahl(), 2);
 });

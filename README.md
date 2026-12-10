@@ -80,6 +80,18 @@ export * from 'access-client/gmail';
   legt genau einen Entwurf an, und nur, wenn das Gmail-Profil des Tokens `expectedMailbox` ist. Bei 5xx oder
   Verbindungsabbruch kein zweiter Versuch (der Entwurf kann trotzdem entstanden sein), Fehler mit „NICHT wiederholen“.
 
+## Dienstkonto-Token: Wiederholung bei vorübergehenden Fehlern (ab v1.12.0)
+
+Der Token-Abruf per JWT-Bearer (`getAccessToken` mit Dienstkonto, `getDelegatedToken`, `getServiceAccountToken`)
+versucht es bis zu dreimal, mit 1 s und 3 s Pause (`TOKEN_RETRY_DELAYS_MS`), wenn der Token-Endpunkt vorübergehend
+scheitert: Netzfehler oder Zeitlimit (nicht: Redirect), HTTP 5xx, 408 oder 429, `error` `internal_failure`,
+`server_error` oder `temporarily_unavailable` (dieselbe Liste wie Googles google-auth-library-python). Dauerhafte Fehler
+(`invalid_grant`, `invalid_scope`, `unauthorized_client`, Redirect …) brechen wie bisher sofort ab; `unauthorized_client`
+ist laut Google-Doku (oauth2/service-account, Fehlertabelle) ein Konfigurationsfehler der domänenweiten Delegierung. Nach mehreren Versuchen endet die Meldung
+mit „(3 Versuche)“, nach einem bleibt sie wörtlich wie bisher. `getDelegatedToken` und `getServiceAccountToken` nehmen
+optional `retryDelaysMs` (Tests: `[0, 0]`; `[]` heißt ein Versuch). Anlass (S337 „Restpunkte nach S129“): Die
+Bestellkette brach 26.11.–10.12.2026 sechsmal bei ~463 Läufen am Token-Endpunkt ab, der nächste Lauf ging jeweils durch.
+
 ## Google-Dienstkonto-Schlüssel als Wert (ab v1.8.0)
 
 Der Schlüssel muss nicht mehr als Datei liegen (S40 „Google-Schlüssel ohne Datei“): Er kommt z. B. per

@@ -87,8 +87,9 @@ const ACCESS_TOKEN_RE = /^[\x21-\x7e]{1,4096}$/;
 /** Grund eines Netzfehlers für die Meldung. Google-Endpunkte werden ohne Weiterleitung abgefragt (redirect: 'error',
  *  S123 „Mail-Weg Nacharbeiten“): ein Umleiten (Proxy, Captive Portal, falsche token_uri) erschien bisher nur als
  *  „TypeError“; jetzt steht da, was passiert ist. */
+const istUmleitung = (e) => /redirect/i.test(String(e?.cause?.message ?? e?.message ?? ''));
 export function netzGrund(e) {
-  if (/redirect/i.test(String(e?.cause?.message ?? e?.message ?? ''))) return 'leitet weiter (Redirect), abgebrochen; Netz oder Proxy prüfen';
+  if (istUmleitung(e)) return 'leitet weiter (Redirect), abgebrochen; Netz oder Proxy prüfen';
   return `nicht erreichbar (${e?.cause?.code ?? e?.name ?? 'Fehler'})`;
 }
 async function tokenJson(res, was) {
@@ -193,23 +194,53 @@ function ausDateiLesen(datei) {
   }
 }
 
-/** Token per JWT-Bearer. quelle: { datei } (Datei lesen) oder { sa } (Schlüssel schon als Objekt). */
-async function serviceAccountToken(quelle, opts, fetchImpl = fetch) {
+/** Pausen zwischen den Versuchen des Dienstkonto-Token-Abrufs (S337 „Restpunkte nach S129“): drei Versuche, 1 s und 3 s
+ *  dazwischen. Anlass: Die Bestellkette brach 26.11.–10.12. sechsmal bei ~463 Läufen am Token-Endpunkt ab
+ *  (internal_failure, unauthorized_client), der nächste Lauf ging jeweils durch. */
+export const TOKEN_RETRY_DELAYS_MS = Object.freeze([1000, 3000]);
+const warte = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Vorübergehend sind Netzfehler und Zeitlimit (nicht: Redirect, das ist Netz- oder Proxy-Konfiguration), HTTP 5xx,
+ *  408 und 429 sowie error internal_failure, server_error und temporarily_unavailable, gleich mit welchem Status: wie
+ *  Googles eigene Bibliothek (google-auth-library-python, google/oauth2/_client.py, Stand 10.12.2026). Alles andere ist
+ *  dauerhaft und bricht sofort ab, auch unauthorized_client: laut Google-Doku (oauth2/service-account, Fehlertabelle)
+ *  ein Konfigurationsfehler der domänenweiten Delegierung, und Googles Bibliotheken wiederholen ihn nicht (S337). */
+const VORUEBERGEHENDE_FEHLER = new Set(['internal_failure', 'server_error', 'temporarily_unavailable']);
+const statusVoruebergehend = (status) => status >= 500 || status === 429 || status === 408;
+
+/** Token per JWT-Bearer. quelle: { datei } (Datei lesen) oder { sa } (Schlüssel schon als Objekt).
+ *  retryDelaysMs: Pausen vor dem 2., 3., … Versuch (Tests: [0, 0]); die Anzahl der Versuche ist Länge + 1. */
+async function serviceAccountToken(quelle, opts, fetchImpl = fetch, retryDelaysMs = TOKEN_RETRY_DELAYS_MS) {
   const sa = quelle.sa ?? ausDateiLesen(quelle.datei);
-  const body = new URLSearchParams({
-    grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-    assertion: serviceAccountAssertion(sa, undefined, opts),
-  });
-  // Zeitlimit: --pruefe im Deploy darf an einem hängenden Token-Endpunkt nicht ewig warten.
-  let res;
-  try {
-    // Fester Endpunkt: token_uri aus der Schlüsseldatei zählt nicht (eine veränderte Datei lenkte sonst die signierte
-    // Assertion um; S112, wie OpenClaw gmail.js seit S5).
-    res = await fetchImpl(TOKEN_URL, { method: 'POST', body, redirect: 'error', signal: AbortSignal.timeout(20_000) });
-  } catch (e) { throw new Error(`Google-Dienstkonto-Anmeldung: Token-Endpunkt ${netzGrund(e)}`); }
-  const json = await tokenJson(res, 'Google-Dienstkonto-Anmeldung');
-  if (!res.ok) throw new Error(`Google-Dienstkonto-Anmeldung fehlgeschlagen: ${fehlerText(json) || res.status}`);
-  return json;
+  const pausen = Array.isArray(retryDelaysMs) ? retryDelaysMs : TOKEN_RETRY_DELAYS_MS;
+  for (let i = 0; ; i++) {
+    const nochEiner = i < pausen.length;
+    // Eine Meldung nach mehreren Versuchen sagt das; nach einem Versuch bleibt sie wörtlich wie bisher (Katalog, Logs).
+    const versuche = i > 0 ? ` (${i + 1} Versuche)` : '';
+    const weiter = async () => { await warte(Math.max(0, Number(pausen[i]) || 0)); };
+    // Je Versuch eine frische Assertion (iat/exp neu).
+    const body = new URLSearchParams({
+      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      assertion: serviceAccountAssertion(sa, undefined, opts),
+    });
+    // Zeitlimit: --pruefe im Deploy darf an einem hängenden Token-Endpunkt nicht ewig warten (je Versuch 20 s).
+    let res;
+    try {
+      // Fester Endpunkt: token_uri aus der Schlüsseldatei zählt nicht (eine veränderte Datei lenkte sonst die signierte
+      // Assertion um; S112, wie OpenClaw gmail.js seit S5).
+      res = await fetchImpl(TOKEN_URL, { method: 'POST', body, redirect: 'error', signal: AbortSignal.timeout(20_000) });
+    } catch (e) {
+      if (nochEiner && !istUmleitung(e)) { await weiter(); continue; }
+      throw new Error(`Google-Dienstkonto-Anmeldung: Token-Endpunkt ${netzGrund(e)}${versuche}`);
+    }
+    let json;
+    try { json = await tokenJson(res, 'Google-Dienstkonto-Anmeldung'); } catch (e) {
+      if (nochEiner && statusVoruebergehend(res.status)) { await weiter(); continue; }
+      throw versuche ? new Error(`${e.message}${versuche}`) : e;
+    }
+    if (res.ok) return json;
+    if (nochEiner && (statusVoruebergehend(res.status) || VORUEBERGEHENDE_FEHLER.has(json.error))) { await weiter(); continue; }
+    throw new Error(`Google-Dienstkonto-Anmeldung fehlgeschlagen: ${fehlerText(json) || res.status}${versuche}`);
+  }
 }
 
 let cached = null; // { accessToken, expiresAt, quelle }
@@ -277,8 +308,9 @@ const delegiert = new Map();   // `${quelle}|${sub}|${scopes}` → { accessToken
  *  Schlüssel: `datei` (Pfad) oder `key` (Objekt, JSON-Text oder Buffer; ab v1.8.0), genau eins von beiden.
  *  allowedScopes (optional): Liste der Scopes, die das Token höchstens haben darf; gemessen wird, was Google meldet
  *  (Token-Antwort, sonst tokeninfo). Ohne Angabe keine Prüfung (wie bisher).
- *  @param {{ datei?: string, key?: object|string|Buffer, sub: string, scopes: string[], allowedScopes?: string[]|null, fetchImpl?: typeof fetch }} p */
-export async function getDelegatedToken({ datei, key, sub, scopes, allowedScopes = null, fetchImpl = fetch }) {
+ *  retryDelaysMs: Pausen zwischen den Versuchen bei vorübergehenden Fehlern (Standard TOKEN_RETRY_DELAYS_MS).
+ *  @param {{ datei?: string, key?: object|string|Buffer, sub: string, scopes: string[], allowedScopes?: string[]|null, fetchImpl?: typeof fetch, retryDelaysMs?: number[] }} p */
+export async function getDelegatedToken({ datei, key, sub, scopes, allowedScopes = null, fetchImpl = fetch, retryDelaysMs = TOKEN_RETRY_DELAYS_MS }) {
   const q = schluesselQuelle({ datei, key }, 'getDelegatedToken');
   // Ohne key wörtlich die bisherige Meldung (Codex S40 A3).
   if (!q || !sub || !scopes?.length) throw new Error(`getDelegatedToken: ${key != null ? 'key' : 'datei'}, sub und scopes sind Pflicht`);
@@ -288,7 +320,7 @@ export async function getDelegatedToken({ datei, key, sub, scopes, allowedScopes
     if (allowedScopes) assertScopesWithin(c.scope ?? (c.scope = await grantedScopesOf({ access_token: c.accessToken }, fetchImpl)), allowedScopes, `Dienstkonto ${sub}`);
     return c.accessToken;
   }
-  const json = await serviceAccountToken(q, { scope: scopes.join(' '), sub }, fetchImpl);
+  const json = await serviceAccountToken(q, { scope: scopes.join(' '), sub }, fetchImpl, retryDelaysMs);
   const scope = allowedScopes ? await grantedScopesOf(json, fetchImpl) : (typeof json.scope === 'string' ? json.scope : null);
   if (allowedScopes) assertScopesWithin(scope, allowedScopes, `Dienstkonto ${sub}`);
   delegiert.set(schluessel, { accessToken: json.access_token, expiresAt: Date.now() + (json.expires_in ?? 3600) * 1000, scope });
@@ -301,15 +333,16 @@ const eigeneScopes = new Map();   // `${quelle}|${scopes}` → { accessToken, ex
  *  Unabhängig von GOOGLE_SERVICE_ACCOUNT_SCOPES und vom Cache in getAccessToken(): ein Job bekommt so nur den Scope,
  *  den er selbst anfordert, und andere Jobs im selben Prozess bekommen ihn nicht.
  *  Schlüssel: `datei` (Pfad) oder `key` (Objekt, JSON-Text oder Buffer; ab v1.8.0), genau eins von beiden.
- *  @param {{ datei?: string, key?: object|string|Buffer, scopes: string[], fetchImpl?: typeof fetch }} p */
-export async function getServiceAccountToken({ datei, key, scopes, fetchImpl = fetch }) {
+ *  retryDelaysMs: wie bei getDelegatedToken.
+ *  @param {{ datei?: string, key?: object|string|Buffer, scopes: string[], fetchImpl?: typeof fetch, retryDelaysMs?: number[] }} p */
+export async function getServiceAccountToken({ datei, key, scopes, fetchImpl = fetch, retryDelaysMs = TOKEN_RETRY_DELAYS_MS }) {
   const q = schluesselQuelle({ datei, key }, 'getServiceAccountToken');
   if (!q || !scopes?.length) throw new Error(`getServiceAccountToken: ${key != null ? 'key' : 'datei'} und scopes sind Pflicht`);
   const scope = serviceAccountScopes(scopes.join(' '));
   const schluessel = `${q.id}|${scope}`;
   const c = eigeneScopes.get(schluessel);
   if (c && c.expiresAt > Date.now() + 60_000) return c.accessToken;
-  const json = await serviceAccountToken(q, { scope }, fetchImpl);
+  const json = await serviceAccountToken(q, { scope }, fetchImpl, retryDelaysMs);
   eigeneScopes.set(schluessel, { accessToken: json.access_token, expiresAt: Date.now() + (json.expires_in ?? 3600) * 1000 });
   return json.access_token;
 }

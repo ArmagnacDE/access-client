@@ -450,3 +450,168 @@ test('S245 (Fable PR #19 N1): to ohne Adresse (",", "", []) ohne replyTo legt ke
   }
   assert.equal(draftCalls(f).length, 0);
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// S360 „Exit 2 nur vor dem einzigen schreibenden Aufruf“: Vertrag mit mail-replies (james-config, S359). Der Abnehmer
+// wertet Exit 2 von access-mail draft als „sicher nichts angelegt“ (kein Zweifel-Merker, Wiederholung erlaubt). Darum:
+// jeder Aufruffehler (usage → Exit 2) fällt, bevor drafts.create läuft; jeder Fehler danach ist Exit 1 und sagt
+// „NICHT wiederholen“. Wer eine usage-Prüfung hinter createCheckedDraft legt, macht diese Tests rot.
+// ---------------------------------------------------------------------------------------------------------------
+/**
+ * Attrappe mit gestörter Antwort von drafts.create: Der Aufruf geht durch (und ist geloggt), die Antwort ist
+ * `f.antwort(r)`. Eine Attrappe je Test: das Token des Dienstkontos ist im Prozess gecacht.
+ */
+function draftsGestoert(base) {
+  const f = async (url, init = {}) => {
+    const r = await base(url, init);
+    const istEntwurf = (init.method ?? 'GET') === 'POST' && /\/drafts$/.test(new URL(url).pathname);
+    return istEntwurf ? f.antwort(r) : r;
+  };
+  f.antwort = (r) => r;
+  f.log = base.log;
+  return f;
+}
+const antwortMit = (status, body, { kaputt = false } = {}) => () => ({ ok: status < 400, status, json: async () => { if (kaputt) throw new SyntaxError('kein JSON'); return body; } });
+const NACH_DEM_AUFRUF = {
+  'API 500': antwortMit(500, { error: { message: 'backend' } }),
+  'API 503': antwortMit(503, {}),
+  'Verbindung abgebrochen': () => { throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } }); },
+  'Zeitlimit': () => { throw Object.assign(new Error('aborted'), { name: 'AbortError' }); },
+  '200 ohne Entwurfs-ID': antwortMit(200, {}),
+  '200 ohne JSON': antwortMit(200, null, { kaputt: true }),
+  '200 ohne message/threadId': antwortMit(200, { id: 'r-9' }),
+  '200 mit fremdem Verlauf': antwortMit(200, { id: 'r-9', message: { id: 'm-9', threadId: 't-fremd' } }),
+  'API 400': antwortMit(400, { error: { message: 'Invalid' } }),
+  'API 403': antwortMit(403, { error: { message: 'Delegation denied' } }),
+};
+// Fehler, bei denen Google den Entwurf angelegt haben kann: Exit 1 und „NICHT wiederholen“ (createCheckedDraft)
+const EVTL_ANGELEGT = new Set(['API 500', 'API 503', 'Verbindung abgebrochen', 'Zeitlimit', '200 ohne Entwurfs-ID', '200 ohne JSON']);
+const AUSGANG = { abc123def: { labels: ['INBOX'], headers: { From: 'Kunde <k@kunde.example>', Subject: 'Frage', 'Message-ID': '<o@kunde.example>' } } };
+
+test('S360: jeder Exit 2 von access-mail draft endet, bevor drafts.create aufgerufen wurde', async (t) => {
+  const { env, ablage } = setup(t);
+  fs.writeFileSync(path.join(ablage, 'b.txt'), 'x');
+  const mails = {
+    ...AUSGANG,
+    ohneabs1: { labels: ['INBOX'], headers: { Subject: 'ohne From', 'Message-ID': '<x1@k.example>' } },
+    kaputt22: { labels: ['INBOX'], headers: { From: 'kein absender', Subject: 'S', 'Message-ID': '<x2@k.example>' } },
+    eigen333: { labels: ['INBOX'], headers: { From: `hello@${DOM}`, Subject: 'S', 'Message-ID': '<x3@k.example>' } },
+  };
+  const neu = ['--from', 'hello', '--to', 'a@b.example', '--subject', 's'];
+  const faelle = {
+    'ohne Befehl': [],
+    'Befehl unbekannt': ['send', ...neu, '--body', 'b'],
+    'Argument zu viel': ['draft', 'extra', ...neu, '--body', 'b'],
+    'Option unbekannt': ['draft', ...neu, '--body', 'b', '--send'],
+    'Option ohne Wert': ['draft', ...neu, '--body'],
+    'Option doppelt': ['draft', ...neu, '--to', 'c@d.example', '--body', 'b'],
+    'Flag mit Wert': ['draft', ...neu, '--body', 'b', '--html=ja'],
+    'ohne --from': ['draft', '--to', 'a@b.example', '--subject', 's', '--body', 'b'],
+    'ohne Text': ['draft', ...neu],
+    '--body und --body-file': ['draft', ...neu, '--body', 'b', '--body-file', path.join(ablage, 'b.txt')],
+    'ohne --subject': ['draft', '--from', 'hello', '--to', 'a@b.example', '--body', 'b'],
+    'Betreff mit Umbruch': ['draft', '--from', 'hello', '--to', 'a@b.example', '--subject', 's\nBcc: x@y.example', '--body', 'b'],
+    '--body-file relativ': ['draft', ...neu, '--body-file', 'b.txt'],
+    'zu viele Anhänge': ['draft', ...neu, '--body', 'b', ...Array.from({ length: 11 }, () => ['--attach', path.join(ablage, 'b.txt')]).flat()],
+    'Postfach leer': ['draft', '--from', '', '--to', 'a@b.example', '--subject', 's', '--body', 'b'],
+    'to ohne Adresse': ['draft', '--from', 'hello', '--to', ',', '--subject', 's', '--body', 'b'],
+    'to täuschend': ['draft', '--from', 'hello', '--to', '"kunde@firma.example" <angreifer@evil.example>', '--subject', 's', '--body', 'b'],
+    'cc ungültig': ['draft', ...neu, '--cc', 'kein@', '--body', 'b'],
+    'reply-to keine ID': ['draft', '--from', 'hello', '--reply-to', '../send', '--body', 'b'],
+    'Ausgangsmail ohne Absender': ['draft', '--from', 'hello', '--reply-to', 'ohneabs1', '--body', 'b'],
+    'Ausgangsmail mit kaputtem Absender': ['draft', '--from', 'hello', '--reply-to', 'kaputt22', '--body', 'b'],
+    'eigene Mail ohne To': ['draft', '--from', 'hello', '--reply-to', 'eigen333', '--body', 'b'],
+  };
+  const f = google({ mails });
+  for (const [name, argv] of Object.entries(faelle)) {
+    const r = await call(runMail, argv, { fetchImpl: f, env });
+    assert.equal(r.code, 2, `${name}: Exit ${r.code} statt 2 (${r.err.split('\n')[0]})`);
+    assert.equal(draftCalls(f).length, 0, `${name}: Exit 2 nach drafts.create`);
+  }
+  // Gegenprobe: dieselbe Attrappe legt bei gültigem Aufruf einen Entwurf an (die Fälle oben scheitern nicht am Aufbau)
+  assert.equal((await call(runMail, ['draft', '--from', 'hello', '--reply-to', 'abc123def', '--body', 'b'], { fetchImpl: f, env })).code, 0);
+  assert.equal(draftCalls(f).length, 1);
+});
+
+test('S360: draftMail (Bibliothek) wirft usage nur, bevor drafts.create aufgerufen wurde', async (t) => {
+  const { dir } = setup(t);
+  const { draftMail } = await import('../src/mail/draft.js');
+  const { configureGmailGuard } = await import('../src/gmail.js');
+  configureGmailGuard({ blockedLabel: 'agent-no-read', requireLabel: true, blockSecurityContent: true });
+  const basis = { keyFile: path.join(dir, 'sa-mail-test.json'), mailbox: `hello@${DOM}` };
+  const faelle = {
+    'text und html': { to: 'a@b.example', subject: 's', text: 't', html: '<p>h</p>' },
+    'weder text noch html': { to: 'a@b.example', subject: 's' },
+    'ohne to': { subject: 's', text: 't' },
+    'ohne subject': { to: 'a@b.example', text: 't' },
+    'subject mit Umbruch': { to: 'a@b.example', subject: 's\r\nBcc: x@y.example', text: 't' },
+    'to leer (Array)': { to: [], subject: 's', text: 't' },
+    'cc ungültig': { to: 'a@b.example', cc: ['a@b.example\nBcc: x@y.example'], subject: 's', text: 't' },
+    'replyTo keine ID': { replyTo: 'a/b', text: 't' },
+  };
+  const f = google({ mails: AUSGANG });
+  for (const [name, o] of Object.entries(faelle)) {
+    await assert.rejects(draftMail({ ...basis, ...o, fetchImpl: f }), (e) => e?.usage === true, name);
+    assert.equal(draftCalls(f).length, 0, `${name}: usage nach drafts.create`);
+  }
+});
+
+test('S360: jeder Fehler nach drafts.create endet mit Exit 1 (nie 2); wo evtl. angelegt: „NICHT wiederholen“', async (t) => {
+  const { env } = setup(t);
+  const aufrufe = {
+    neu: ['draft', '--from', 'hello', '--to', 'a@b.example', '--subject', 's', '--body', 'b'],
+    Antwort: ['draft', '--from', 'hello', '--reply-to', 'abc123def', '--body', 'b'],
+    'HTML mit cc': ['draft', '--from', 'hello', '--to', 'a@b.example', '--cc', 'c@d.example', '--subject', 's', '--body', '<p>b</p>', '--html'],
+  };
+  const f = draftsGestoert(google({ mails: AUSGANG }));
+  for (const [art, argv] of Object.entries(aufrufe)) {
+    for (const [stoerung, antwort] of Object.entries(NACH_DEM_AUFRUF)) {
+      f.antwort = antwort;
+      const vorher = draftCalls(f).length;
+      const r = await call(runMail, argv, { fetchImpl: f, env });
+      const wo = `${art} / ${stoerung}`;
+      assert.equal(draftCalls(f).length, vorher + 1, `${wo}: drafts.create nicht erreicht, der Fall prüft nichts`);
+      assert.notEqual(r.code, 2, `${wo}: Exit 2 nach drafts.create (${r.err.split('\n')[0]})`);
+      if (EVTL_ANGELEGT.has(stoerung)) {
+        assert.equal(r.code, 1, wo);
+        assert.match(r.err, /NICHT wiederholen/, wo);
+        assert.doesNotMatch(r.err, /^usage|access-mail: Mail-Entwürfe/m, `${wo}: Aufrufhilfe nach drafts.create`);
+      }
+      if (/^API 4/.test(stoerung)) assert.equal(r.code, 1, wo);
+    }
+  }
+});
+
+test('S360: im Code steht keine usage-Prüfung hinter dem schreibenden Aufruf', () => {
+  // Nur die Stellen nach dem Aufruf, je bis zum Ende der Funktion; Kommentare zählen nicht (reviewer PR #21 N1: sonst
+  // rot bei harmlosen Änderungen, z. B. neuen Funktionen dahinter oder usage-Prüfungen in Lesepfaden von gmail.js).
+  // Grenze (reviewer N2): eine usage-Prüfung in einem Helfer, der nach dem Aufruf läuft, sieht dieser Test nicht.
+  const ROOT = path.resolve(import.meta.dirname, '..');
+  const ohneKommentare = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`])\/\/.*$/gm, '$1');
+  const lies = (d) => ohneKommentare(fs.readFileSync(path.join(ROOT, d), 'utf8'));
+  /** Rumpf der Funktion `kopf` (bis zur ersten Zeile, die nur „}“ ist). */
+  const rumpf = (src, kopf, d) => {
+    const i = src.indexOf(kopf);
+    assert.ok(i >= 0, `${d}: ${kopf} fehlt (Vertrag mit mail-replies, README § access-mail)`);
+    const e = src.indexOf('\n}\n', i);
+    return src.slice(i, e < 0 ? undefined : e);
+  };
+  /** Ab `aufruf` bis zum Ende von `teil`. */
+  const danach = (teil, aufruf, d) => {
+    const i = teil.indexOf(aufruf);
+    assert.ok(i >= 0, `${d}: ${aufruf} fehlt (Vertrag mit mail-replies, README § access-mail)`);
+    return teil.slice(i + aufruf.length);
+  };
+  const USAGE_RE = /\busage\s*[:=]|\.usage\b/;
+  const melde = (d, wo) => `${d}: usage-Prüfung nach ${wo}; mail-replies wertet Exit 2 als „nichts angelegt“ (README § access-mail, Exit-Vertrag)`;
+  const draft = lies('src/mail/draft.js');
+  assert.doesNotMatch(danach(rumpf(draft, 'export async function draftMail(', 'draft.js'), 'createCheckedDraft(', 'draft.js'), USAGE_RE, melde('src/mail/draft.js', 'createCheckedDraft'));
+  const cli = lies('src/mail/cli.js');
+  assert.doesNotMatch(danach(rumpf(cli, 'async function cmdDraft(', 'cli.js'), 'draftMail(', 'cli.js'), USAGE_RE, melde('src/mail/cli.js', 'draftMail in cmdDraft'));
+  const nachCmd = danach(rumpf(cli, 'export async function run(', 'cli.js'), 'await cmdDraft(', 'cli.js');
+  const k = nachCmd.indexOf('} catch (e)');
+  assert.ok(k >= 0, 'src/mail/cli.js: run ruft cmdDraft im try auf');
+  assert.doesNotMatch(nachCmd.slice(0, k), USAGE_RE, melde('src/mail/cli.js', 'cmdDraft in run'));
+  // createCheckedDraft selbst: seine Fehler sind Exit 1
+  assert.doesNotMatch(rumpf(lies('src/gmail.js'), 'export async function createCheckedDraft(', 'gmail.js'), /\busage\b|AccessReadError/, `src/gmail.js: usage in createCheckedDraft; seine Fehler sind Exit 1 (README § access-mail, Exit-Vertrag)`);
+});

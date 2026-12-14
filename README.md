@@ -306,6 +306,10 @@ legt `~/.local/share/access-client/v1.3.0/` schreibgeschützt aus dem Tag an und
 `~/.local/bin/access-mail` darauf. Eine Freigaberegel für Sessions nennt dann nur den Befehl `access-read`; was er ausführt, ist ein getaggter
 Stand, kein Arbeitsverzeichnis.
 
+**Update:** mail-replies (james-config, `workspace/support/skills/mail-replies/mail-replies.mjs`) hängt an Exit 2 =
+nichts angelegt (Exit-Vertrag unter access-mail). Bei neuer Version Vertragstest grün (`npm test`, Tests „S360: …“) und
+den Versionskommentar in mail-replies.mjs nachziehen.
+
 ## access-mail: Entwürfe, nie senden (ab v1.3.0)
 
 ```
@@ -323,6 +327,14 @@ access-mail draft --from <postfach> --reply-to <mail-id> (--body … | --body-fi
   Mensch in Gmail.
 - `--body-file` und `--attach` nur aus den `downloadDirs` (aufgelöster Pfad), damit kein Schlüssel und keine Repo-Datei
   in einen Entwurf gerät; Anhänge höchstens 10, zusammen 15 MB. Bei 5xx oder Abbruch kein zweiter Versuch.
+- **Exit-Vertrag (S360 „Exit 2 nur vor dem einzigen schreibenden Aufruf“):** 0 = Entwurf angelegt; **2 = Aufruf
+  falsch, sicher nichts angelegt**: jeder Aufruffehler (Argumente, Pflichtfelder, Adressen, Mail-ID, „Ausgangsmail ohne
+  Absender“ nach dem Lesen der Ausgangsmail) fällt, bevor `drafts.create` läuft; 1 = alles andere. Fehler nach dem
+  Aufruf sind immer Exit 1: bei 5xx, Abbruch oder Antwort ohne Entwurfs-ID mit „NICHT wiederholen“ (der Entwurf kann
+  angelegt sein), bei 4xx ohne (Google hat abgelehnt). Exit 1 heißt nie „sicher nichts angelegt“; Abnehmer werten
+  es als „evtl. angelegt“. Eine neue Prüfung gehört vor `createCheckedDraft`; dahinter wirft sie nie `usage`, auch
+  nicht in einem Helfer. `test/access-mail.test.mjs` (Tests „S360: …“) hält das am Verhalten und an der Reihenfolge
+  im Code fest; eine `usage`-Prüfung in einem Helfer, der nach dem Aufruf läuft, sieht der Strukturtest nicht.
 
 ## Sperr-Label einrichten: `scripts/security-label.mjs` (ab v1.3.0)
 

@@ -35,7 +35,10 @@ export const SECURITY_SUBJECTS = Object.freeze(['password reset', 'reset your pa
   'alerte de sécurité', 'code de vérification',
   // Ergänzung S137 (reviewer: Dropbox, Microsoft, Amazon, Atlassian, Bitwarden schreiben so); passt erst, seit der
   // Betreff-Filter auf mehrere Filter verteilt wird. Neue Phrasen immer ans Ende: dann ändert sich nur der letzte Filter.
-  'two-step verification', 'two-step login', 'zweistufige Authentifizierung', 'vérifier votre identité']);
+  'two-step verification', 'two-step login', 'zweistufige Authentifizierung', 'vérifier votre identité',
+  // S235a: 1Password schreibt „New 1Password sign-in alert“ (von accounts@1password.eu und hello@1password.com; beide
+  // schicken auch Einladungen, Support- und Abo-Mails, darum Betreff statt Absender); „new sign-in“ greift dort nicht.
+  'sign-in alert']);
 /** Nur Absender, die ausschließlich Sicherheitsmails schicken (GitHub, Shopify u. ä. fängt der Betreff). */
 export const SECURITY_SENDERS = Object.freeze(['accounts.google.com', 'account-security-noreply@accountprotection.microsoft.com',
   'appleid@id.apple.com', 'security@facebookmail.com']);

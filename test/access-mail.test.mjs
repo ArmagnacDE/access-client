@@ -583,24 +583,35 @@ test('S360: jeder Fehler nach drafts.create endet mit Exit 1 (nie 2); wo evtl. a
 });
 
 test('S360: im Code steht keine usage-Prüfung hinter dem schreibenden Aufruf', () => {
+  // Nur die Stellen nach dem Aufruf, je bis zum Ende der Funktion; Kommentare zählen nicht (reviewer PR #21 N1: sonst
+  // rot bei harmlosen Änderungen, z. B. neuen Funktionen dahinter oder usage-Prüfungen in Lesepfaden von gmail.js).
+  // Grenze (reviewer N2): eine usage-Prüfung in einem Helfer, der nach dem Aufruf läuft, sieht dieser Test nicht.
   const ROOT = path.resolve(import.meta.dirname, '..');
-  const lies = (d) => fs.readFileSync(path.join(ROOT, d), 'utf8').replace(/^\s*\/\/.*$/gm, '');
-  // draftMail: nach createCheckedDraft( nur noch die Rückgabe
+  const ohneKommentare = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`])\/\/.*$/gm, '$1');
+  const lies = (d) => ohneKommentare(fs.readFileSync(path.join(ROOT, d), 'utf8'));
+  /** Rumpf der Funktion `kopf` (bis zur ersten Zeile, die nur „}“ ist). */
+  const rumpf = (src, kopf, d) => {
+    const i = src.indexOf(kopf);
+    assert.ok(i >= 0, `${d}: ${kopf} fehlt (Vertrag mit mail-replies, README § access-mail)`);
+    const e = src.indexOf('\n}\n', i);
+    return src.slice(i, e < 0 ? undefined : e);
+  };
+  /** Ab `aufruf` bis zum Ende von `teil`. */
+  const danach = (teil, aufruf, d) => {
+    const i = teil.indexOf(aufruf);
+    assert.ok(i >= 0, `${d}: ${aufruf} fehlt (Vertrag mit mail-replies, README § access-mail)`);
+    return teil.slice(i + aufruf.length);
+  };
+  const USAGE_RE = /\busage\s*[:=]|\.usage\b/;
+  const melde = (d, wo) => `${d}: usage-Prüfung nach ${wo}; mail-replies wertet Exit 2 als „nichts angelegt“ (README § access-mail, Exit-Vertrag)`;
   const draft = lies('src/mail/draft.js');
-  const k = draft.indexOf('createCheckedDraft({');
-  assert.ok(k > 0, 'draftMail ruft createCheckedDraft auf');
-  assert.ok(!/usage|AccessReadError|throw\b/.test(draft.slice(k)), 'src/mail/draft.js: Prüfung nach createCheckedDraft');
-  // cli: nach draftMail( bzw. cmdDraft( nur Ausgabe und Exit 0
+  assert.doesNotMatch(danach(rumpf(draft, 'export async function draftMail(', 'draft.js'), 'createCheckedDraft(', 'draft.js'), USAGE_RE, melde('src/mail/draft.js', 'createCheckedDraft'));
   const cli = lies('src/mail/cli.js');
-  const a = cli.indexOf('return draftMail({');
-  const b = cli.indexOf('export async function run');
-  assert.ok(a > 0 && b > a, 'cmdDraft endet mit return draftMail(…)');
-  assert.ok(!/usage|throw\b/.test(cli.slice(a, b)), 'src/mail/cli.js: Prüfung nach draftMail in cmdDraft');
-  const c = cli.indexOf('await cmdDraft(');
-  const e = cli.indexOf('} catch (e)', c);
-  assert.ok(c > 0 && e > c, 'run ruft cmdDraft im try auf');
-  assert.ok(!/usage|throw\b/.test(cli.slice(c, e)), 'src/mail/cli.js: Prüfung nach cmdDraft in run');
-  // createCheckedDraft (und alles in gmail.js) kennt kein usage: seine Fehler sind Exit 1
-  const gmail = lies('src/gmail.js');
-  assert.ok(!/\busage\b|AccessReadError/.test(gmail), 'src/gmail.js darf keine Aufruffehler (usage) werfen');
+  assert.doesNotMatch(danach(rumpf(cli, 'async function cmdDraft(', 'cli.js'), 'draftMail(', 'cli.js'), USAGE_RE, melde('src/mail/cli.js', 'draftMail in cmdDraft'));
+  const nachCmd = danach(rumpf(cli, 'export async function run(', 'cli.js'), 'await cmdDraft(', 'cli.js');
+  const k = nachCmd.indexOf('} catch (e)');
+  assert.ok(k >= 0, 'src/mail/cli.js: run ruft cmdDraft im try auf');
+  assert.doesNotMatch(nachCmd.slice(0, k), USAGE_RE, melde('src/mail/cli.js', 'cmdDraft in run'));
+  // createCheckedDraft selbst: seine Fehler sind Exit 1
+  assert.doesNotMatch(rumpf(lies('src/gmail.js'), 'export async function createCheckedDraft(', 'gmail.js'), /\busage\b|AccessReadError/, `src/gmail.js: usage in createCheckedDraft; seine Fehler sind Exit 1 (README § access-mail, Exit-Vertrag)`);
 });

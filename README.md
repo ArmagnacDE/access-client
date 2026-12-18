@@ -331,6 +331,14 @@ access-mail draft --from <postfach> --reply-to <mail-id> (--body … | --body-fi
   fallen samt Inhalt weg, ebenso Kommentare, `on…`-Attribute, `srcdoc` und URLs mit `javascript:`, `vbscript:` oder
   `data:` (außer Bildern in `src`); jedes übrige Tag wird aus geprüften Teilen neu geschrieben. `--no-quote`
   (Bibliothek: `quote: false`) lässt das Zitat weg und liest die Ausgangsmail wie bisher nur als Kopfzeilen.
+  Die JSON-Ausgabe nennt `zitat: true/false`. Ein Lesefehler der Ausgangsmail bricht weiter ab (Exit 1); scheitert nur
+  der Bau des Zitats, entsteht der Entwurf ohne Zitat mit `zitat: false` und `zitatGrund`. Das Zitat-HTML wird
+  zusätzlich ausbalanciert (End-Tags ohne offenes Element fallen weg), `style` behält nur Farben, Schrift, Abstände,
+  Ränder, `text-align` und Maße, eingebettete Bilder (`cid:`) werden zu ihrem alt-Text, ein gekürzter HTML-Teil endet
+  mit „[…]“, HTML-Teile mit `Content-Disposition: attachment` werden nie zitiert.
+- **Update (v1.13.0) für Aufrufer der Bibliothek:** Das Zitat ist auch in `draftMail` (`access-client/mail`) Standard,
+  nicht nur im Befehl. Wer `draftMail` mit `replyTo` aufruft, etwa das Unraid-Werkzeug `mail_draft`, bekommt nach dem
+  Update unten das Zitat der Ausgangsmail und liest sie dafür mit `format=full`. Abschalten: `quote: false` übergeben.
 - **Senden ist nicht erreichbar:** Es gibt nur `draft`; der einzige Schreibweg ist `createCheckedDraft` → `drafts`
   (`gmailPost` lehnt Versand-Pfade ab). `test/access-mail.test.mjs` probiert Unterbefehle, Optionen und Pfad-Tricks
   durch und hält fest, dass nur `drafts.create` erreicht wird. Entwürfe sind Kommunikationsinhalte: Senden macht ein

@@ -744,3 +744,105 @@ test('sanitizeHtml: Skripte, Handler, gefährliche URLs, Kommentare und kaputte 
   sanitizeHtml(`<p ${'x="'.repeat(50_000)}`);
   assert.ok(Date.now() - t0 < 2000, 'zu langsam');
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// PR #22 Fix-Runde nach dem Review (Reply-Zitat): je Befund ein Test, der gegen den Stand 04b7fec rot lief.
+// ---------------------------------------------------------------------------------------------------------------
+test('PR #22 Major 1: End-Tags ohne offenes Element fallen weg, offene werden geschlossen (kein Ausbruch aus dem Zitat)', async () => {
+  const { sanitizeHtml, buildQuote } = await import('../src/mail/quote.js');
+  assert.equal(sanitizeHtml('<p>A</p></div></div></blockquote></div><p>B</p>'), '<p>A</p><p>B</p>');
+  assert.equal(sanitizeHtml('<div><b>x</div>y'), '<div><b>x</b></div>y');
+  assert.equal(sanitizeHtml('<div><p>offen'), '<div><p>offen</p></div>');
+  assert.equal(sanitizeHtml('a<br>b<img src="x.png"><hr><wbr></br></img>c'), 'a<br>b<img src="x.png"><hr><wbr>c');
+  const msg = { payload: { mimeType: 'text/html', headers: [{ name: 'From', value: 'k@x.example' }], body: { data: b64u('<p>A</p></div></div></blockquote></div><p>B</p>') } } };
+  const { html } = buildQuote(msg);
+  assert.ok(html.endsWith('<p>A</p><p>B</p></blockquote></div>'), html);
+});
+
+test('PR #22 Major 2: javascript: mit führenden Nullen in Entities und Schema vor dem ersten /?# wird abgelehnt', async () => {
+  const { sanitizeHtml } = await import('../src/mail/quote.js');
+  for (const href of ['&#0000000000106;avascript:alert(1)', '&#x000000006A;avascript:alert(1)', '&#X00006a&#x00061;vascript:alert(1)',
+    'j&#x0000000000000061;vascript:alert(1)', 'jav\u0000ascript:alert(1)', 'xyz:alles']) {
+    assert.equal(sanitizeHtml(`<a href="${href}">l</a>`), '<a>l</a>', href);
+  }
+  for (const href of ['https://x.example/a:b', '/pfad?x=a:b', '#a:b', 'mailto:a@b.example']) {
+    assert.equal(sanitizeHtml(`<a href="${href}">l</a>`), `<a href="${href}">l</a>`, href);
+  }
+});
+
+const mailOf = (payload) => ({ payload: { headers: [{ name: 'From', value: 'k@x.example' }, { name: 'Date', value: 'D' }], ...payload } });
+
+test('PR #22 Nit 3: gekürzter HTML-Teil endet am letzten vollständigen „>“ mit „[…]“', async () => {
+  const { buildQuote } = await import('../src/mail/quote.js');
+  const { PART_MAX } = await import('../src/gmail.js');
+  const lang = `<p>${'x'.repeat(PART_MAX - 200)}</p><p>abgeschnit<a href="https://x.example/langer-pfad`;
+  const { html } = buildQuote(mailOf({ mimeType: 'text/html', body: { data: b64u(`<div>${lang}${'y'.repeat(5000)}">l</a></p></div>`) } }));
+  assert.match(html, /x<\/p><p><\/p><\/div> \[…\]<\/blockquote><\/div>$/, html.slice(-200));
+  assert.doesNotMatch(html, /&lt;a href/);
+});
+
+test('PR #22 Nit 4: aufeinanderfolgende text/html-Teile in multipart/mixed (Apple Mail mit Foto) werden zusammengefügt', async () => {
+  const { buildQuote } = await import('../src/mail/quote.js');
+  const foto = { mimeType: 'image/jpeg', filename: 'IMG_1.jpeg', headers: [{ name: 'Content-Disposition', value: 'inline; filename=IMG_1.jpeg' }], body: { attachmentId: 'a1', size: 9 } };
+  const msg = mailOf({ mimeType: 'multipart/alternative', parts: [
+    teil('text/plain', 'Teil eins\n\nTeil zwei'),
+    { mimeType: 'multipart/mixed', parts: [teil('text/html', '<div>Teil eins</div>'), foto, teil('text/html', '<div>Teil zwei</div>')] },
+  ] });
+  const { html } = buildQuote(msg);
+  assert.match(html, /<div>Teil eins<\/div><div>Teil zwei<\/div><\/blockquote>/);
+});
+
+test('PR #22 Nit 5: <img src="cid:…"> wird durch den alt-Text ersetzt oder weggelassen', async () => {
+  const { sanitizeHtml } = await import('../src/mail/quote.js');
+  assert.equal(sanitizeHtml('a<img src="cid:ii_123" alt="Foto <1>">b'), 'a[Foto &lt;1&gt;]b');
+  assert.equal(sanitizeHtml('a<img src="CID:ii_123">b'), 'ab');
+  assert.equal(sanitizeHtml('<img src="https://x.example/a.png" alt="A">'), '<img src="https://x.example/a.png" alt="A">');
+});
+
+test('PR #22 Nit 6: style nur mit erlaubten Eigenschaften (position, z-index u. ä. fallen weg)', async () => {
+  const { sanitizeHtml } = await import('../src/mail/quote.js');
+  assert.equal(sanitizeHtml('<div style="position:fixed; top:0; left:0; z-index:9999; color:red; font-size:12px">t</div>'), '<div style="color:red;font-size:12px">t</div>');
+  assert.equal(sanitizeHtml('<div style="position:absolute">t</div>'), '<div>t</div>');
+  assert.equal(sanitizeHtml('<p style="margin:0 0 1em; padding-left:2px; border:1px solid #ccc; text-align:center; width:100%; height:20px; background-color:#fff">t</p>'),
+    '<p style="margin:0 0 1em;padding-left:2px;border:1px solid #ccc;text-align:center;width:100%;height:20px;background-color:#fff">t</p>');
+  assert.equal(sanitizeHtml('<p style="background-color:url(https://x.example/t.png); color:r\\65 d; display:none; opacity:0">t</p>'), '<p>t</p>');
+  assert.equal(sanitizeHtml('<p style="pos&#105;tion:fixed;color:blue">t</p>'), '<p style="color:blue">t</p>');
+});
+
+test('PR #22 Nit 7: HTML-Teil mit Content-Disposition attachment wird nicht zitiert; charset mit Leerzeichen um „=“', async () => {
+  const { buildQuote } = await import('../src/mail/quote.js');
+  const anhangHtml = { ...teil('text/html', '<p>GEHEIMER ANHANG</p>'), headers: [{ name: 'Content-Type', value: 'text/html' }, { name: 'Content-Disposition', value: 'Attachment' }] };
+  const { html, text } = buildQuote(mailOf({ mimeType: 'multipart/mixed', parts: [teil('text/plain', 'Nur das'), anhangHtml] }));
+  assert.doesNotMatch(html + text, /GEHEIMER/);
+  assert.match(html, /Nur das<\/blockquote>/);
+  const latin = { ...teil('text/plain', 'Grüße', { enc: 'latin1' }), headers: [{ name: 'Content-Type', value: 'text/plain; charset = "iso-8859-1"' }] };
+  assert.match(buildQuote(mailOf({ mimeType: 'text/plain', ...latin })).text, /> Grüße$/);
+});
+
+test('PR #22 Ausgabe: zitat true/false im JSON; Lesefehler bei format=full bleibt Exit 1; scheitert buildQuote, Entwurf ohne Zitat', async (t) => {
+  const { env } = setup(t);
+  const f = google({ mails: ZITAT_MAILS });
+  const mit = await call(runMail, ['draft', '--from', 'mail', '--reply-to', 'textmail1', '--body', 'Danke'], { fetchImpl: f, env });
+  assert.equal(mit.code, 0, mit.err);
+  assert.equal(mit.json.zitat, true);
+  const ohne = await call(runMail, ['draft', '--from', 'mail', '--reply-to', 'textmail1', '--body', 'Danke', '--no-quote'], { fetchImpl: f, env });
+  assert.equal(ohne.json.zitat, false);
+  const neu = await call(runMail, ['draft', '--from', 'mail', '--to', `x@${DOM}`, '--subject', 's', '--body', 'Danke'], { fetchImpl: f, env });
+  assert.equal(neu.json.zitat, false);
+  const vorher = draftCalls(f).length;
+  const lesefehler = await call(runMail, ['draft', '--from', 'mail', '--reply-to', 'gibtsnicht1', '--body', 'Danke'], { fetchImpl: f, env });
+  assert.equal(lesefehler.code, 1, lesefehler.err);
+  assert.equal(draftCalls(f).length, vorher, 'kein Entwurf nach Lesefehler');
+  // buildQuote selbst scheitert: Entwurf entsteht, zitat false mit Grund
+  const { draftMail } = await import('../src/mail/draft.js');
+  const r = await draftMail({ keyFile: path.join(env.GOOGLE_CONFIG_DIR, 'sa-mail-test.json'), mailbox: `mail@${DOM}`, text: 'Danke', replyTo: 'textmail1', fetchImpl: f,
+    quoteBuilder: () => { throw new Error('kaputt'); } });
+  assert.equal(r.zitat, false);
+  assert.match(r.zitatGrund, /kaputt/);
+  assert.equal(bodyOf(rawOf(draftCalls(f).at(-1))), 'Danke');
+});
+
+test('PR #22 README: Update-Hinweis, dass das Zitat auch für Bibliotheks-Aufrufer (mail_draft) Standard ist, quote: false', () => {
+  const readme = fs.readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  assert.match(readme, /\*\*Update[^\n]*Zitat[\s\S]{0,600}mail_draft[\s\S]{0,400}`quote: false`/);
+});

@@ -19,6 +19,17 @@ const DROP_TAG = new Set(['html', 'body', 'base', 'meta', 'link', 'form', 'input
 const URL_ATTRS = new Set(['href', 'src', 'action', 'formaction', 'background', 'poster', 'cite', 'longdesc', 'lowsrc',
   'dynsrc', 'data', 'xlink:href', 'usemap', 'codebase', 'manifest', 'ping', 'srcset']);
 const ATTR_NAME = /^[a-z_][a-z0-9_.:-]*$/;
+// Leere Elemente: kein End-Tag, kommen nie auf den Stapel offener Elemente (PR #22).
+const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
+// style: nur diese Eigenschaften (Farben, Schrift, Abstände, Ränder, Ausrichtung, Maße; PR #22). position, z-index,
+// display, opacity, transform, background(-image) u. ä. fallen weg: damit ließe sich das Zitat über unseren Text legen
+// oder Text verstecken.
+const STYLE_PROPS = new Set(['color', 'background-color', 'font', 'font-family', 'font-size', 'font-style', 'font-weight',
+  'font-variant', 'line-height', 'letter-spacing', 'word-spacing', 'text-decoration', 'text-transform', 'text-indent',
+  'text-align', 'vertical-align', 'white-space', 'width', 'height', 'min-width', 'max-width', 'min-height', 'max-height',
+  'border-collapse', 'border-spacing', 'list-style-type']);
+const STYLE_PREFIX = /^(margin|padding|border)(-(top|right|bottom|left))?(-(width|style|color|radius))?$|^border-(top|bottom)-(left|right)-radius$/;
+const ALLOWED_SCHEMES = ['http', 'https', 'mailto', 'tel'];
 const TAG_NAME = /^[a-z][a-z0-9-]*/;
 
 const escapeHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -26,8 +37,9 @@ const escapeHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
 /** Entities für die Prüfung auflösen (&#106; &#x6A; &colon; …), damit „java&#115;cript:“ nicht durchrutscht. */
 function decodeForCheck(v) {
   return String(v)
-    .replace(/&#x([0-9a-f]{1,6});?/gi, (_, h) => safeChar(parseInt(h, 16)))
-    .replace(/&#(\d{1,7});?/g, (_, d) => safeChar(Number(d)))
+    // führende Nullen sind beliebig lang erlaubt („&#0000000000106;“, PR #22)
+    .replace(/&#x0*([0-9a-f]{1,6});?/gi, (_, h) => safeChar(parseInt(h, 16)))
+    .replace(/&#0*(\d{1,7});?/g, (_, d) => safeChar(Number(d)))
     .replace(/&(colon|tab|newline|lpar|rpar|sol|bsol|period);/gi, (_, n) => ({ colon: ':', tab: '\t', newline: '\n', lpar: '(', rpar: ')', sol: '/', bsol: '\\', period: '.' })[n.toLowerCase()]);
 }
 const safeChar = (c) => (c > 0 && c < 0x110000 ? String.fromCodePoint(c) : '');
@@ -36,10 +48,29 @@ const safeChar = (c) => (c > 0 && c < 0x110000 ? String.fromCodePoint(c) : '');
 function urlOk(name, value) {
   const v = decodeForCheck(value).replace(/[\u0000-\u0020\u007f-\u00a0\u200b-\u200f\u2028\u2029\ufeff]/g, '').toLowerCase();
   if (name === 'srcset') return !/(?:^|,)(?:javascript|vbscript|data|livescript|mocha):/.test(v) && !v.includes('script:');
-  const scheme = /^([a-z][a-z0-9+.-]*):/.exec(v)?.[1];
-  if (!scheme) return true; // relativ, #anker
+  // Schema = alles vor dem ersten „:“, sofern davor kein „/“, „?“ oder „#“ steht; was keine erlaubte Form hat (auch
+  // ungelöste Entities wie „&#x…;avascript“), wird abgelehnt (PR #22)
+  const kopf = v.split(/[/?#]/, 1)[0];
+  if (!kopf.includes(':')) return true; // relativ, #anker
+  const scheme = kopf.slice(0, kopf.indexOf(':'));
   if (scheme === 'data') return name === 'src' && /^data:image\/(png|gif|jpe?g|webp);/.test(v);
-  return ['http', 'https', 'mailto', 'cid', 'tel'].includes(scheme);
+  return ALLOWED_SCHEMES.includes(scheme);
+}
+
+/** style-Wert → nur erlaubte Eigenschaften mit harmlosen Werten, als „a:b;c:d“; '' wenn nichts bleibt. */
+function cleanStyle(value) {
+  const out = [];
+  for (const decl of decodeForCheck(value).split(';')) {
+    const c = decl.indexOf(':');
+    if (c < 0) continue;
+    const prop = decl.slice(0, c).trim().toLowerCase();
+    const val = decl.slice(c + 1).trim();
+    if (!(STYLE_PROPS.has(prop) || STYLE_PREFIX.test(prop)) || !val) continue;
+    // keine CSS-Escapes, Funktionen mit URL/Ausdruck, Kommentare, spitze Klammern oder Anführungszeichen-Tricks
+    if (/[\\<>{}]|\/\*|url\s*\(|expression|javascript:|vbscript:|-moz-binding|behavior|@import|image-set|var\s*\(/i.test(val)) continue;
+    out.push(`${prop}:${val}`);
+  }
+  return out.join(';');
 }
 
 /** Attribute eines Start-Tags (Text zwischen Name und „>“) → [[name, wert|null]]. Linear, ohne Rückverfolgung. */
@@ -105,6 +136,9 @@ export function sanitizeHtml(html) {
   const lower = src.toLowerCase();
   let out = '';
   let i = 0;
+  // Stapel offener Elemente: ein End-Tag ohne passendes offenes Element fällt weg, sonst würde fremder Text aus dem
+  // Zitat-Block ausbrechen („</blockquote></div>“, PR #22); am Ende wird alles Offene rückwärts geschlossen.
+  const offen = [];
   while (i < src.length) {
     const lt = src.indexOf('<', i);
     if (lt === -1) { out += src.slice(i); break; }
@@ -142,18 +176,39 @@ export function sanitizeHtml(html) {
       continue;
     }
     if (DROP_TAG.has(name)) continue;
-    if (closing) { out += `</${name}>`; continue; }
+    if (closing) {
+      const k = offen.lastIndexOf(name);
+      if (k === -1) continue;
+      while (offen.length > k) out += `</${offen.pop()}>`;
+      continue;
+    }
+    const roh = parseAttrs(src.slice(nameStart + name.length, gt));
+    // eingebettetes Bild (cid:) kann im Entwurf nicht angezeigt werden: an seiner Stelle der alt-Text (PR #22)
+    if (name === 'img') {
+      const srcWert = roh.find(([a]) => a === 'src')?.[1];
+      if (srcWert != null && /^cid:/.test(decodeForCheck(srcWert).replace(/[\u0000-\u0020]/g, '').toLowerCase())) {
+        const alt = roh.find(([a]) => a === 'alt')?.[1]?.trim();
+        if (alt) out += `[${escapeHtml(decodeForCheck(alt))}]`;
+        continue;
+      }
+    }
     const attrs = [];
-    for (const [a, v] of parseAttrs(src.slice(nameStart + name.length, gt))) {
+    for (const [a, v] of roh) {
       if (!ATTR_NAME.test(a) || a.startsWith('on') || a === 'srcdoc' || a.startsWith('xmlns') || a === 'is') continue;
       if (v == null) { attrs.push(a); continue; }
       if (URL_ATTRS.has(a) && !urlOk(a, v)) continue;
-      if (a === 'style' && /expression\s*\(|javascript:|vbscript:|-moz-binding|behavior\s*:/i.test(decodeForCheck(v).replace(/\\/g, ''))) continue;
+      if (a === 'style') {
+        const st = cleanStyle(v);
+        if (st) attrs.push(`style="${escapeHtml(st)}"`);
+        continue;
+      }
       // Wert neu maskieren: vorhandene Entities bleiben, Anführungszeichen und spitze Klammern werden zu Entities
       attrs.push(`${a}="${String(v).replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}"`);
     }
     out += `<${name}${attrs.length ? ` ${attrs.join(' ')}` : ''}>`;
+    if (!VOID.has(name)) offen.push(name);
   }
+  while (offen.length) out += `</${offen.pop()}>`;
   return out;
 }
 
@@ -170,14 +225,16 @@ export function attribution(msg) {
  * @returns {{ text: string, html: string }}  text: „On … wrote:“ und jede Zeile mit „> “; html: gmail_quote-Block.
  */
 export function buildQuote(msg) {
-  const { text, html, source } = messageText(msg);
+  const { text, html, source, truncated, htmlTruncated } = messageText(msg);
   const kopf = attribution(msg);
   // aus HTML gewonnener Text (htmlToText) trägt Leerzeichen an Stelle der Tags: Zeilenränder dann glätten
   const zeilen = String(text ?? '').replace(/\r\n?/g, '\n').replace(/\n+$/, '').split('\n').map((z) => (source === 'html' ? z.trim() : z));
+  if (truncated) zeilen.push('[…]');
   const textZitat = `${kopf}\n${zeilen.map((z) => `> ${z}`).join('\n')}`;
+  // gekürzter HTML-Teil: bis zum letzten vollständigen „>“ zurück, damit kein halbes Tag als Text erscheint (PR #22)
   const inhalt = html != null && html.trim()
-    ? sanitizeHtml(html)
-    : escapeHtml(String(text ?? '').replace(/\r\n?/g, '\n').replace(/\n+$/, '')).replace(/\n/g, '<br>\n');
+    ? (htmlTruncated ? `${sanitizeHtml(html.slice(0, html.lastIndexOf('>') + 1))} […]` : sanitizeHtml(html))
+    : escapeHtml(String(text ?? '').replace(/\r\n?/g, '\n').replace(/\n+$/, '')).replace(/\n/g, '<br>\n') + (truncated ? '<br>\n[…]' : '');
   const htmlZitat = `<div class="gmail_quote"><div dir="ltr" class="gmail_attr">${escapeHtml(kopf)}<br></div>`
     + `<blockquote class="gmail_quote" style="margin:0 0 0 .8ex;border-left:1px #ccc solid;padding-left:1ex">${inhalt}</blockquote></div>`;
   return { text: textZitat, html: htmlZitat };

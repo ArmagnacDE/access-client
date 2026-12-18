@@ -676,13 +676,17 @@ export function emailOf(value) {
   return (t.match(/<([^>]+)>/)?.[1] ?? t).trim().toLowerCase();
 }
 
+/** Teil mit „Content-Disposition: attachment“ (Groß-/Kleinschreibung egal), auch ohne Dateinamen. */
+const isAttachment = (part) => /^\s*attachment\b/i.test((part?.headers ?? []).find((h) => String(h.name).toLowerCase() === 'content-disposition')?.value ?? '');
+
 function decodePart(part) {
   const data = part?.body?.data;
   if (!data) return '';
   // Base64 ist ~4/3 so lang wie der Text: vor dem Dekodieren begrenzen.
   const buf = Buffer.from(String(data).slice(0, Math.ceil(PART_MAX * 4 / 3) + 4).replace(/-/g, '+').replace(/_/g, '/'), 'base64');
   const ct = (part.headers ?? []).find((h) => String(h.name).toLowerCase() === 'content-type')?.value ?? part.mimeType ?? '';
-  const charset = /charset="?([^";\s]+)"?/i.exec(ct)?.[1] ?? 'utf-8';
+  // auch „charset = "x"“ (Leerzeichen um das „=“, PR #22)
+  const charset = /charset\s*=\s*"?([^";\s]+)"?/i.exec(ct)?.[1] ?? 'utf-8';
   try { return new TextDecoder(charset.toLowerCase()).decode(buf); } catch { return buf.toString('utf8'); }
 }
 
@@ -734,24 +738,34 @@ export function htmlToText(html) {
 /**
  * Text einer Nachricht (format 'full'): erster text/plain-Teil, sonst text/html als Text. Anhänge werden nie gelesen.
  * html = roher HTML-Teil (falls vorhanden, auch neben text/plain), z. B. für Link-Ziele, die der Text verliert.
- * @returns {{ text: string, source: 'plain'|'html'|'none', html: string|null, truncated: boolean }}
+ * Teile mit Content-Disposition attachment fallen weg, auch ohne Dateinamen.
+ * @returns {{ text: string, source: 'plain'|'html'|'none', html: string|null, truncated: boolean, htmlTruncated: boolean }}
  */
 export function messageText(msg) {
   const parts = [];
-  const walk = (p, depth = 0) => {
+  const walk = (p, depth = 0, parent = null) => {
     if (!p || depth > 8) return;
-    if (p.filename) return; // Anhang
-    if (Array.isArray(p.parts)) { for (const c of p.parts) walk(c, depth + 1); return; }
-    parts.push(p);
+    if (p.filename || isAttachment(p)) return; // Anhang (auch ohne Dateinamen, PR #22)
+    if (Array.isArray(p.parts)) { for (const c of p.parts) walk(c, depth + 1, p); return; }
+    parts.push({ p, parent });
   };
   walk(msg?.payload);
+  const typ = (p) => String(p.mimeType).toLowerCase();
   // Leerer text/plain-Teil (manche Programme) → auf HTML zurückfallen.
-  const plain = parts.find((p) => String(p.mimeType).toLowerCase() === 'text/plain' && decodePart(p).trim());
-  const html = parts.find((p) => String(p.mimeType).toLowerCase() === 'text/html');
-  const raw = html ? decodePart(html) : null;
+  const plain = parts.find(({ p }) => typ(p) === 'text/plain' && decodePart(p).trim())?.p;
+  const erstes = parts.find(({ p }) => typ(p) === 'text/html');
+  // Apple Mail mit Foto: multipart/mixed [text/html, image, text/html] — der Body sind alle HTML-Teile dieses Knotens
+  // in Reihenfolge (PR #22); sonst nur der erste.
+  const htmlTeile = !erstes ? []
+    : String(erstes.parent?.mimeType).toLowerCase() === 'multipart/mixed'
+      ? parts.filter(({ p, parent }) => parent === erstes.parent && typ(p) === 'text/html').map(({ p }) => p)
+      : [erstes.p];
+  const html = htmlTeile[0];
+  const raw = html ? htmlTeile.map(decodePart).join('') : null;
   // truncated: der gewählte Teil war länger als PART_MAX und ist schon beim Dekodieren gekürzt
   const gekuerzt = (p) => String(p?.body?.data ?? '').length > Math.ceil(PART_MAX * 4 / 3) + 4;
-  if (plain) return { text: decodePart(plain), source: 'plain', html: raw, truncated: gekuerzt(plain) };
-  if (html) return { text: htmlToText(raw), source: 'html', html: raw, truncated: gekuerzt(html) };
-  return { text: '', source: 'none', html: null, truncated: false };
+  const htmlTruncated = htmlTeile.some(gekuerzt);
+  if (plain) return { text: decodePart(plain), source: 'plain', html: raw, truncated: gekuerzt(plain), htmlTruncated };
+  if (html) return { text: htmlToText(raw), source: 'html', html: raw, truncated: htmlTruncated, htmlTruncated };
+  return { text: '', source: 'none', html: null, truncated: false, htmlTruncated: false };
 }

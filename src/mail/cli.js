@@ -28,11 +28,12 @@ export const USAGE = `access-mail: Mail-Entwürfe in einem Postfach der Domain a
   access-mail draft --from <postfach> --to <adresse>[,<adresse>…] --subject <betreff> (--body <text> | --body-file <datei>)
                     [--cc <adresse>[,…]] [--html] [--attach <datei>]…
   access-mail draft --from <postfach> --reply-to <mail-id> (--body <text> | --body-file <datei>)
-                    [--to …] [--cc …] [--subject …] [--html] [--attach <datei>]…
+                    [--to …] [--cc …] [--subject …] [--html] [--no-quote] [--attach <datei>]…
 
 <postfach>: Adresse der Domain oder Kurzname (sascha, mail, hello, warehouse …), wie bei access-read mail.
 --reply-to: Antwort im Verlauf dieser Mail (ID aus access-read mail … search); Empfänger aus Reply-To bzw. From,
-            Betreff „Re: …“, wenn nicht angegeben.
+            Betreff „Re: …“, wenn nicht angegeben. Unten steht das Zitat der Ausgangsmail wie in Gmail
+            („On … wrote:“); --no-quote lässt es weg.
 --html:     Text ist HTML (sonst Klartext). --body-file und --attach nur aus den Ablage-Ordnern (downloadDirs).
 Der Entwurf bleibt im Postfach liegen; Senden macht ein Mensch in Gmail.`;
 
@@ -87,7 +88,7 @@ async function cmdDraft(opt, config, deps) {
   return draftMail({
     keyFile: join(deps.env.GOOGLE_CONFIG_DIR || configDir(), mb.file), mailbox: mb.email,
     to: opt.to ?? null, cc: opt.cc ?? [], subject: opt.subject ?? null, ...(opt.html ? { html: body } : { text: body }),
-    replyTo: opt['reply-to'] ?? null, attachments, fetchImpl: deps.fetchImpl,
+    replyTo: opt['reply-to'] ?? null, quote: !opt['no-quote'], attachments, fetchImpl: deps.fetchImpl,
   });
 }
 
@@ -102,7 +103,7 @@ export async function run(argv, deps = {}) {
   const out = deps.stdout ?? process.stdout;
   const err = deps.stderr ?? process.stderr;
   try {
-    const { pos, opt } = parseArgs(argv, { values: ['from', 'to', 'cc', 'subject', 'body', 'body-file', 'reply-to'], multi: ['attach'], flags: ['html', 'help'] });
+    const { pos, opt } = parseArgs(argv, { values: ['from', 'to', 'cc', 'subject', 'body', 'body-file', 'reply-to'], multi: ['attach'], flags: ['html', 'help', 'no-quote'] });
     const [cmd, ...rest] = pos;
     if (!cmd || cmd === 'help' || opt.help) { out.write(`${USAGE}\n`); return cmd || opt.help ? 0 : 2; }
     if (cmd !== 'draft') throw new AccessReadError(`Befehl ${String(cmd).slice(0, 20)} unbekannt (nur draft)`, { usage: true });

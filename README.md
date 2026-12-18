@@ -315,12 +315,22 @@ den Versionskommentar in mail-replies.mjs nachziehen.
 ```
 access-mail draft --from <postfach> --to <adresse>[,…] --subject <betreff> (--body <text> | --body-file <datei>)
                   [--cc <adresse>[,…]] [--html] [--attach <datei>]…
-access-mail draft --from <postfach> --reply-to <mail-id> (--body … | --body-file …) [--to …] [--subject …]
+access-mail draft --from <postfach> --reply-to <mail-id> (--body … | --body-file …) [--to …] [--subject …] [--no-quote]
 ```
 
 - Legt **einen** Entwurf im gewählten Postfach an (über `mailDelegation`, Scope `gmail.compose`), prüft vorher das
   Gmail-Profil. Antwort: Verlauf, `In-Reply-To`/`References`, Empfänger aus `Reply-To` bzw. `From`, Betreff „Re: …“;
   die Ausgangsmail geht durch den Wächter (Sicherheitsmails gesperrt).
+- **Zitat der Ausgangsmail (ab v1.13.0):** Eine Antwort hängt unten den bisherigen Verlauf an wie eine normale
+  Gmail-Antwort. HTML-Entwurf: zwei `<br>`, dann `<div class="gmail_quote">` mit der Zeile „On <Date> <From> wrote:“ und
+  einem `<blockquote class="gmail_quote">` mit dem HTML-Body der Ausgangsmail (ohne HTML-Teil: ihr Klartext, escapt, mit
+  `<br>`). Klartext-Entwurf: eine Leerzeile, „On … wrote:“, darunter jede Zeile mit „> “. Gelesen wird die Ausgangsmail
+  dafür mit `format=full` über denselben Wächter und `gmail.readonly`; zitiert wird nur der Body (erster
+  `text/plain`- bzw. `text/html`-Teil, Zeichensatz des Teils), nie ein Anhang. Das zitierte HTML ist fremder Inhalt und
+  läuft durch `sanitizeHtml` (`src/mail/quote.js`): `script`, `style`, `head`, `iframe`, `object`, `embed`, `svg` u. a.
+  fallen samt Inhalt weg, ebenso Kommentare, `on…`-Attribute, `srcdoc` und URLs mit `javascript:`, `vbscript:` oder
+  `data:` (außer Bildern in `src`); jedes übrige Tag wird aus geprüften Teilen neu geschrieben. `--no-quote`
+  (Bibliothek: `quote: false`) lässt das Zitat weg und liest die Ausgangsmail wie bisher nur als Kopfzeilen.
 - **Senden ist nicht erreichbar:** Es gibt nur `draft`; der einzige Schreibweg ist `createCheckedDraft` → `drafts`
   (`gmailPost` lehnt Versand-Pfade ab). `test/access-mail.test.mjs` probiert Unterbefehle, Optionen und Pfad-Tricks
   durch und hält fest, dass nur `drafts.create` erreicht wird. Entwürfe sind Kommunikationsinhalte: Senden macht ein

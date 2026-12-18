@@ -7,6 +7,7 @@
 import { getDelegatedToken } from '../google-auth.js';
 import { createCheckedDraft, emailOf, GMAIL_COMPOSE, GMAIL_READONLY, gmailGet, headerOf, msgIdList } from '../gmail.js';
 import { AccessReadError, delegationHint } from '../read/accounts.js';
+import { buildQuote, withQuote } from './quote.js';
 
 // Prüfung je Eintrag (S112 N2, S244, S245 „Mail-Adressprüfung härten“). Ziel: was der Entwurf anzeigt, ist der echte
 // Empfänger. Eine Adresse mit Anzeigenamen „Name <adresse>“ bleibt nur, wenn der Name nichts vortäuschen kann; sonst
@@ -95,16 +96,20 @@ async function token(keyFile, mailbox, scope, fetchImpl) {
   }
 }
 
-/** Kopfzeilen der Ausgangsmail für eine Antwort (über den Wächter). */
-async function replyBase(keyFile, mailbox, id, fetchImpl) {
+/**
+ * Kopfzeilen der Ausgangsmail für eine Antwort (über den Wächter, Scope gmail.readonly). Mit `quote` liest sie die
+ * Mail mit format=full und liefert das Zitat ihres Bodys (src/mail/quote.js), sonst nur die Kopfzeilen (metadata).
+ */
+async function replyBase(keyFile, mailbox, id, fetchImpl, quote) {
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(String(id))) throw new AccessReadError('replyTo braucht eine Mail-ID (aus der Suche)', { usage: true });
   const m = await gmailGet({
     token: await token(keyFile, mailbox, GMAIL_READONLY, fetchImpl), mailbox, path: `messages/${id}`, fetchImpl,
-    params: { format: 'metadata', metadataHeaders: ['From', 'To', 'Reply-To', 'Subject', 'Message-ID', 'References'] },
+    params: quote ? { format: 'full' } : { format: 'metadata', metadataHeaders: ['From', 'To', 'Reply-To', 'Subject', 'Message-ID', 'References'] },
   });
   if (m?.id !== id || typeof m.threadId !== 'string') throw new AccessReadError('Ausgangsmail: Antwort unvollständig');
   const messageId = msgIdList(headerOf(m, 'Message-ID'));
   return {
+    zitat: quote ? buildQuote(m) : null,
     // Antwort auf die eigene Mail (letzte im Verlauf von diesem Postfach): an deren Empfänger, nicht an sich selbst (N1)
     an: emailOf(headerOf(m, 'From')) === mailbox ? headerOf(m, 'To') : (headerOf(m, 'Reply-To') || headerOf(m, 'From')), betreff: headerOf(m, 'Subject'),
     reply: { inReplyTo: messageId, references: `${msgIdList(headerOf(m, 'References'))} ${messageId}`.trim(), threadId: m.threadId },
@@ -113,10 +118,11 @@ async function replyBase(keyFile, mailbox, id, fetchImpl) {
 
 /**
  * @param {{ keyFile: string, mailbox: string, to?: string|string[]|null, cc?: string|string[], subject?: string|null,
- *   text?: string, html?: string, replyTo?: string|null, attachments?: Array<{ filename, mime, bytes: Buffer }>, fetchImpl?: typeof fetch }} o
+ *   text?: string, html?: string, replyTo?: string|null, quote?: boolean, attachments?: Array<{ filename, mime, bytes: Buffer }>,
+ *   fetchImpl?: typeof fetch }} o  quote (Standard true): bei replyTo den Body der Ausgangsmail unten zitieren wie Gmail
  * @returns {Promise<{ postfach, entwurfId, verlauf, an, cc, betreff, anhaenge, link }>}
  */
-export async function draftMail({ keyFile, mailbox, to = null, cc = [], subject = null, text, html, replyTo = null, attachments = [], fetchImpl = fetch }) {
+export async function draftMail({ keyFile, mailbox, to = null, cc = [], subject = null, text, html, replyTo = null, quote = true, attachments = [], fetchImpl = fetch }) {
   if (!keyFile || !mailbox) throw new Error('draftMail: keyFile und mailbox sind Pflicht');
   if ((typeof text === 'string') === (typeof html === 'string')) throw new AccessReadError('genau eins von text oder html', { usage: true });
   if (!replyTo && (!to || !subject)) throw new AccessReadError('to und subject sind Pflicht (oder replyTo)', { usage: true });
@@ -125,9 +131,11 @@ export async function draftMail({ keyFile, mailbox, to = null, cc = [], subject 
   const kopie = addressList(cc ?? [], 'cc');
   let betreff = subject;
   let reply = null;
+  let inhalt = typeof html === 'string' ? { html } : { text };
   if (replyTo) {
-    const b = await replyBase(keyFile, mailbox, replyTo, fetchImpl);
+    const b = await replyBase(keyFile, mailbox, replyTo, fetchImpl, quote !== false);
     reply = b.reply;
+    if (b.zitat) inhalt = withQuote(inhalt, b.zitat);
     if (!an) an = addressList(b.an.replace(/[\r\n]/g, ' '), 'to');
     if (betreff == null) betreff = /^\s*(re|aw|antw)\s*:/i.test(b.betreff) ? b.betreff : `Re: ${b.betreff}`;
   }
@@ -135,7 +143,7 @@ export async function draftMail({ keyFile, mailbox, to = null, cc = [], subject 
   if (!an.length) throw new AccessReadError(reply ? 'Ausgangsmail ohne Absender; to angeben' : 'to: keine Adresse', { usage: true });
   const r = await createCheckedDraft({
     token: await token(keyFile, mailbox, GMAIL_COMPOSE, fetchImpl), expectedMailbox: mailbox, to: an, cc: kopie,
-    subject: String(betreff).replace(/[\r\n]+/g, ' '), ...(typeof html === 'string' ? { html } : { text }), attachments, reply, fetchImpl,
+    subject: String(betreff).replace(/[\r\n]+/g, ' '), ...inhalt, attachments, reply, fetchImpl,
   });
   return {
     postfach: r.mailbox, entwurfId: r.draftId, verlauf: r.threadId, an, cc: kopie, betreff,

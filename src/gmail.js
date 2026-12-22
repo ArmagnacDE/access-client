@@ -355,10 +355,11 @@ async function assertDraftUnchanged({ token, mailbox, draftId, messageId, thread
  * Der Verlauf kommt aus `reply.threadId`. Für einen Entwurf, der allein in seinem Verlauf liegt und keine Antwort ist,
  * stattdessen `standaloneThreadId` (ab v1.14.1, nie zusammen mit reply; dass er allein liegt, prüft der Aufrufer): Ob
  * Gmail dessen Verlauf behält, ist nicht belegt, darum darf die Antwort dann einen anderen nennen; `threadId` im Ergebnis
- * ist der aus der Antwort.
+ * ist der aus der Antwort. `beforeCheck` (async, optional) läuft direkt vor dem letzten Vergleich; wirft es, wird nichts
+ * geschrieben.
  * @returns {Promise<{ draftId: string, messageId: string, threadId: string, mailbox: string }>}
  */
-export async function updateCheckedDraft({ token, expectedMailbox, messageId, previousRaw, to, subject, html, text, attachments = [], cc, reply = null, standaloneThreadId = null, fetchImpl = fetch }) {
+export async function updateCheckedDraft({ token, expectedMailbox, messageId, previousRaw, to, subject, html, text, attachments = [], cc, reply = null, standaloneThreadId = null, beforeCheck = null, fetchImpl = fetch }) {
   const allein = standaloneThreadId != null;
   const threadId = allein ? standaloneThreadId : reply?.threadId;
   let want; let message; let draftId;
@@ -368,6 +369,7 @@ export async function updateCheckedDraft({ token, expectedMailbox, messageId, pr
     ({ want, message } = await checkedDraftMessage({ token, expectedMailbox, to, subject, html, text, attachments, cc, reply, fetchImpl, nichts: 'nichts geändert' }));
     if (allein) message.threadId = String(threadId);
     draftId = await resolveDraftId({ token, mailbox: want, messageId, threadId, fetchImpl });
+    if (beforeCheck) await beforeCheck();
     await assertDraftUnchanged({ token, mailbox: want, draftId, messageId, threadId, previousRaw, fetchImpl });
   } catch (e) {
     if (!/nichts geändert$/.test(e.message)) e.message = `${e.message}; nichts geändert`;
@@ -384,7 +386,7 @@ export async function updateCheckedDraft({ token, expectedMailbox, messageId, pr
   if (res.status >= 500) throw new Error(`Gmail-Entwurf: API ${res.status}; Entwurf evtl. ersetzt, im Postfach prüfen, NICHT wiederholen`);
   if (!res.ok) throw Object.assign(new Error(`Gmail-Entwurf: API ${res.status}: ${String(json?.error?.message ?? '').slice(0, 200)}; nichts geändert`), { nichtsGeschrieben: true });
   const neu = json?.message;
-  if (json?.id !== draftId || !GMAIL_ID_RE.test(String(neu?.id ?? '')) || (allein ? !GMAIL_ID_RE.test(String(neu.threadId ?? '')) : neu.threadId !== threadId)) {
+  if (json?.id !== draftId || !GMAIL_ID_RE.test(String(neu?.id ?? '')) || (allein ? typeof neu.threadId !== 'string' || !GMAIL_ID_RE.test(neu.threadId) : neu.threadId !== threadId)) {
     throw new Error('Gmail-Entwurf: Antwort ohne passende Entwurfs-ID, Nachrichten-ID oder Verlauf; Entwurf evtl. ersetzt, im Postfach prüfen, NICHT wiederholen');
   }
   return { draftId, messageId: neu.id, threadId: neu.threadId, mailbox: want };

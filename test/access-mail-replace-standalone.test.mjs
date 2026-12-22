@@ -287,3 +287,95 @@ test('Vorgabe 5: ohne --replace legt eine neue Mail weiter einen Entwurf an, ohn
   assert.deepEqual([...new Set(scopesAngefragt(f).map((x) => x[1]))], [COMPOSE]);
   assert.ok(!('ersetzt' in r.json) && !('gegenprobe' in r.json));
 });
+
+test('Codex PR 24, 1: Antwort ohne Antwort-Kopfzeilen (Ausgangsmail ohne Message-ID) an Betreff oder Zitat erkannt, auch selbst angelegt', async (t) => {
+  const b = (s) => ({ size: s.length, data: roh(s) });
+  const alt = entwurf();
+  const faelle = {
+    'Betreff Re:': { headers: { ...alt.headers, Subject: 'Re: Angebot' } },
+    'Betreff AW:': { headers: { ...alt.headers, Subject: 'AW: Angebot' } },
+    'Zitat im HTML': { body: { mimeType: 'text/html', body: b('<p>Hallo</p><div class="gmail_quote">alt</div>') } },
+    'Zitat im Klartext': { body: { mimeType: 'text/plain', body: b('Hallo\n\nAm Montag schrieb Kunde:\n> alt') } },
+  };
+  for (const [name, x] of Object.entries(faelle)) {
+    const { env, dir } = setup(t);
+    const f = google({ keepThread: true, mails: { alt1: entwurf(x) } });
+    const r = await call(runMail, ERSETZEN, { fetchImpl: f, env });
+    assert.equal(r.code, 1, name);
+    assert.match(r.err, /ist eine Antwort.*nichts geändert/, name);
+    assert.equal(draftCalls(f).length, 0, name);
+    assert.deepEqual(sicherungen(dir), [], name);
+  }
+  // Der gemeldete Ablauf: selbst angelegte Antwort auf eine Mail ohne Message-ID, danach --replace ohne --reply-to
+  const { env } = setup(t);
+  const kunde = { labels: ['INBOX'], thread: 't-1', headers: { From: 'k@kunde.example', Subject: 'Frage' }, body: { mimeType: 'text/plain', body: b('Wann kommt es?') } };
+  const f = google({ mails: { kunde1: kunde } });
+  const a = await call(runMail, ['draft', '--from', 'hello', '--reply-to', 'kunde1', '--body', 'Morgen'], { fetchImpl: f, env });
+  assert.equal(a.code, 0, a.err);
+  const r = await call(runMail, ['draft', '--from', 'hello', '--to', 'k@kunde.example', '--subject', 'Frage', '--body', 'Neu', '--replace', a.json.nachrichtId], { fetchImpl: f, env });
+  assert.equal(r.code, 1);
+  assert.equal(draftCalls(f).filter((c) => c.method === 'PUT').length, 0);
+});
+
+test('Codex PR 24, 2: kommt während der Prüfung eine Mail in den Verlauf, wird nicht ersetzt', async (t) => {
+  const { env, dir } = setup(t);
+  const f = mitEingriff(google({ keepThread: true, mails: { alt1: entwurf() } }), (m, p) => {
+    if (m === 'GET' && p === 'drafts') f.mails.kunde1 = mail();
+    return undefined;
+  });
+  const r = await call(runMail, ERSETZEN, { fetchImpl: f, env });
+  assert.equal(r.code, 1);
+  assert.match(r.err, /nicht allein im Verlauf.*nichts geändert/);
+  assert.equal(draftCalls(f).length, 0);
+  assert.deepEqual(sicherungen(dir), []);
+});
+
+test('Codex PR 24, 3: geprüft wird die Fassung, die gesichert und verglichen wird; unvollständige Antwort bricht ab', async (t) => {
+  const alsAntwort = roh(ALT_RAW.replace('Subject:', 'In-Reply-To: <o@kunde.example>\r\nSubject:'));
+  const kopf = { id: 'alt1', threadId: 'alt1', labelIds: ['DRAFT'] };
+  const faelle = {
+    // beim k-ten Abruf wird der Entwurf unter derselben ID zur Antwort, egal zwischen welchen beiden Schritten
+    ...Object.fromEntries([1, 2, 3, 4, 5, 6].map((k) => [`Antwort ab Abruf ${k}`, (f) => { let n = 0; return (m, p) => { if (m === 'GET' && p === 'messages/alt1' && (n += 1) === k) f().mails.alt1 = entwurf({ raw: alsAntwort }); return undefined; }; }])),
+    'full ohne payload': () => { let n = 0; return (m, p, base) => {
+      if (m !== 'GET' || p !== 'messages/alt1') return undefined;
+      n += 1;
+      base.mails.alt1.raw = alsAntwort;
+      return n === 1 ? undefined : antwort(200, { ...kopf, raw: alsAntwort });
+    }; },
+  };
+  for (const [name, bau] of Object.entries(faelle)) {
+    const { env, dir } = setup(t);
+    let f = null;
+    f = mitEingriff(google({ keepThread: true, mails: { alt1: entwurf() } }), bau(() => f));
+    const r = await call(runMail, ERSETZEN, { fetchImpl: f, env });
+    assert.equal(r.code, 1, name);
+    assert.match(r.err, /nichts (geändert|gelesen)/, name);
+    assert.equal(draftCalls(f).length, 0, name);
+    assert.deepEqual(sicherungen(dir), [], name);
+  }
+});
+
+test('Codex PR 24, 4: unlesbare Labels sind kein Beleg, dass der alte Entwurf weg ist; Verlaufs-ID muss Text sein', async (t) => {
+  const { env, dir } = setup(t);
+  let put = false;
+  const f = mitEingriff(google({ mails: { alt1: entwurf() } }), (m, p) => {
+    if (m === 'PUT') put = true;
+    if (!put || m !== 'GET' || p !== 'messages/alt1') return undefined;
+    return antwort(200, { id: 'alt1', threadId: 'alt1', labelIds: null, payload: { headers: [] } });
+  });
+  const r = await call(runMail, ERSETZEN, { fetchImpl: f, env });
+  assert.equal(r.code, 1);
+  assert.match(r.err, /NICHT wiederholen/);
+  assert.equal(sicherungen(dir).length, 1);
+
+  for (const threadId of [true, 42, ['t-neu'], null]) {
+    const h = async (url, init = {}) => {
+      const p = decodeURIComponent(new URL(url).pathname).split('/').slice(5).join('/');
+      if (p === 'profile') return antwort(200, { emailAddress: 'a@x.example' });
+      if (init.method === 'PUT') return antwort(200, { id: 'r-1', message: { id: 'n1', threadId } });
+      if (p === 'drafts') return antwort(200, { drafts: [{ id: 'r-1', message: { id: 'alt1', threadId: 'alt1' } }] });
+      return antwort(200, { id: 'r-1', message: { id: 'alt1', threadId: 'alt1', labelIds: ['DRAFT'], raw: roh(ALT_RAW) } });
+    };
+    await assert.rejects(gmail.updateCheckedDraft({ token: 'x', expectedMailbox: 'a@x.example', messageId: 'alt1', previousRaw: roh(ALT_RAW), to: 'k@kunde.example', subject: 's', text: 't', standaloneThreadId: 'alt1', fetchImpl: h }), /NICHT wiederholen/, String(threadId));
+  }
+});

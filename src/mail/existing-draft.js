@@ -53,6 +53,9 @@ export class ReplaceUnverifiedError extends Error {
 // Ein Entwurf im Papierkorb liegt nicht mehr „in den Entwürfen“ und zählt nicht.
 export const isDraft = (m) => (m?.labelIds ?? []).includes('DRAFT') && !m.labelIds.includes('TRASH');
 
+/** Labels lesbar? Gmail lässt labelIds weg, wenn eine Nachricht keins trägt; jeder andere Wert ist unklar, nicht „kein Entwurf“. */
+const labelsKlar = (m) => m?.labelIds === undefined || Array.isArray(m.labelIds);
+
 const datumOf = (m) => headerOf(m, 'Date') || (Number(m?.internalDate) > 0 ? new Date(Number(m.internalDate)).toISOString() : null);
 /** Kurzangaben eines Entwurfs, ohne Text. */
 export const draftSummary = (m) => ({ nachrichtId: m.id, an: headerOf(m, 'To') || null, cc: headerOf(m, 'Cc') || null, betreff: headerOf(m, 'Subject'), datum: datumOf(m) });
@@ -63,7 +66,7 @@ export const draftSummary = (m) => ({ nachrichtId: m.id, an: headerOf(m, 'To') |
  */
 export async function threadDrafts({ token, mailbox, threadId, enthaelt = null, fetchImpl }) {
   const t = await gmailGet({ token, mailbox, path: `threads/${threadId}`, params: { format: 'metadata', metadataHeaders: ['From', 'To', 'Cc', 'Subject', 'Date'] }, fetchImpl });
-  if (t.id !== threadId || !Array.isArray(t.messages) || t.messages.some((m) => typeof m?.id !== 'string')
+  if (t.id !== threadId || !Array.isArray(t.messages) || t.messages.some((m) => typeof m?.id !== 'string' || !labelsKlar(m))
     || (enthaelt != null && !t.messages.some((m) => m.id === enthaelt))) throw new AccessReadError('Verlauf: Antwort unvollständig');
   return { messages: t.messages, entwuerfe: t.messages.filter(isDraft).map(draftSummary) };
 }
@@ -87,8 +90,21 @@ export async function messageOrNull({ token, mailbox, id, fetchImpl }) {
     if (e?.status === 404) return null;
     throw e;
   }
-  if (m.id !== id || typeof m.threadId !== 'string') throw new AccessReadError('Nachricht: Antwort unvollständig');
+  if (m.id !== id || typeof m.threadId !== 'string' || !labelsKlar(m)) throw new AccessReadError('Nachricht: Antwort unvollständig');
   return m;
+}
+
+/**
+ * Ist der Entwurf erkennbar eine Antwort? Geprüft an den Bytes `raw`, die gesichert und vor dem PUT verglichen werden
+ * (Antwort-Kopfzeilen), und an `voll` (format full): Betreff mit Re/Aw, Zitat im HTML oder „> “ im Klartext. Eine Antwort
+ * auf eine Mail ohne Message-ID trägt keine Antwort-Kopfzeilen, darum reichen die allein nicht.
+ */
+export function looksLikeReply(raw, voll) {
+  const kopf = Buffer.from(String(raw ?? ''), 'base64url').toString('latin1').split(/\r?\n\r?\n/, 1)[0];
+  if (/^(in-reply-to|references)[ \t]*:/im.test(kopf) || headerOf(voll, 'In-Reply-To') || headerOf(voll, 'References')) return true;
+  if (/^\s*(re|aw|antw)\s*:/i.test(headerOf(voll, 'Subject'))) return true;
+  const { text, html } = messageText(voll);
+  return /gmail_quote|<blockquote/i.test(html ?? '') || /^>/m.test(text ?? '');
 }
 
 const TEXT_TYPES = new Set(['text/plain', 'text/html']);

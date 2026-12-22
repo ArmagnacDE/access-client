@@ -502,7 +502,8 @@ mail-guard accept  --mailbox <adresse> --fingerprint "<abdruck>" [--state-dir <o
 - `op-vault`: das Präfix der zweiten Schreibweise ist Parameter (`schreibweisen(name, { prefix })`,
   `tresorSuche({ vaultGet, prefix })`); ohne Präfix gibt es nur die konfigurierte Schreibweise.
 - neu (v1.14.1) `access-mail draft --replace` ohne `--reply-to` für einen Entwurf, der eine neue Mail ist und allein in
-  seinem Verlauf liegt; `updateCheckedDraft` mit `standaloneThreadId` (Nina 22.12.2026).
+  seinem Verlauf liegt; `updateCheckedDraft` mit `standaloneThreadId` und `beforeCheck` (Nina 22.12.2026). Was wie eine
+  Antwort aussieht (Antwort-Kopfzeilen, Betreff mit Re/Aw, Zitat), bleibt unverändert und wird in Gmail bearbeitet.
 - neu (v1.14.0) ein Entwurf je Verlauf: `access-mail draft --replace`, Exit 3, `updateCheckedDraft`, `resolveDraftId`;
   Sperre je Verlauf (`thread-lock.js`); die Ausgabe nennt zusätzlich `nachrichtId` (Sascha 22.12.2026, Thema 139).
 - gehärtet (v1.11.0) `access-mail draft` / `draftMail` (S245 „Mail-Adressprüfung härten“): ein Anzeigename, der nur

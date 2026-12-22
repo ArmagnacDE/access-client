@@ -137,7 +137,7 @@ export const draftBackupDir = (env = process.env) => join(env.HOME || homedir(),
  * Schlussgrenze, bei base64-Text ganze Vierergruppen. null, wenn etwas fehlt. Ein Schnitt mitten im Klartext ist so nicht
  * erkennbar; davor schützt nur, dass rawGet eine abgebrochene Antwort ablehnt.
  */
-function completeMime(raw) {
+export function completeMime(raw) {
   if (typeof raw !== 'string' || !/^[A-Za-z0-9_-]+={0,2}$/.test(raw)) return null;
   const ohne = raw.replace(/=+$/, '');
   const bytes = Buffer.from(ohne, 'base64url');

@@ -39,6 +39,7 @@ function mitEingriff(base, vor) {
     return r === undefined ? base(url, init) : r;
   };
   f.log = base.log;
+  f.mails = base.mails;
   return f;
 }
 const ohneMailinhalt = (r, name) => assert.doesNotMatch(`${r.err}${JSON.stringify((r.json?.entwuerfe ?? []).map((e) => e.grund))}`, /kunde\.example|Frage|Alter Text/, `${name}: keine Mailinhalte in Meldungen`);
@@ -147,8 +148,8 @@ test('Änderung zwischen erster und zweiter Prüfung: der geänderte bleibt, Abb
     // Nr. 2 ändert sich, während Nr. 1 gelöscht wird
     {
       const { env, dir } = setup(t);
-      const mails = drei();
-      const f = mitEingriff(google({ mails }), (m) => { if (m === 'DELETE') tu(mails, 2); return undefined; });
+      const base = google({ mails: drei() });
+      const f = mitEingriff(base, (m) => { if (m === 'DELETE') tu(base.mails, 2); return undefined; });
       const r = await call(runMail, loeschen(1, 2, 3), { fetchImpl: f, env });
       assert.equal(r.code, 1, `${name}: ${r.err}`);
       assert.deepEqual(geloescht(f), ['DELETE drafts/r-1'], name);
@@ -160,9 +161,10 @@ test('Änderung zwischen erster und zweiter Prüfung: der geänderte bleibt, Abb
     // Nr. 1 ändert sich nach der ersten Prüfung aller, vor dem ersten DELETE
     {
       const { env, dir } = setup(t);
-      const mails = drei();
-      const f = mitEingriff(google({ mails }), (m, p, u) => {
-        if (p === 'messages/alt1' && u.searchParams.get('format') === 'raw' && sicherungen(dir).length && mails.alt1) tu(mails, 1);
+      const base = google({ mails: drei() });
+      let geaendert = false;
+      const f = mitEingriff(base, (m, p) => {
+        if (p === 'drafts/r-1' && !geaendert) { assert.equal(sicherungen(dir).length, 2, 'erste Prüfung vorbei'); geaendert = true; tu(base.mails, 1); }
         return undefined;
       });
       const r = await call(runMail, loeschen(1, 2), { fetchImpl: f, env });
@@ -193,16 +195,16 @@ test('unklar (5xx, Abbruch): kein zweites DELETE, nachgelesen; weg → gelöscht
     for (const [lage, soll] of Object.entries({ weg: ['gelöscht', 'gelöscht', 'gelöscht'], da: ['gelöscht', 'unklar', 'nicht gelöscht'], unlesbar: ['gelöscht', 'unklar', 'nicht gelöscht'] })) {
       const name = `${wie}, ${lage}`;
       const { env, dir } = setup(t);
-      const mails = drei();
+      const base = google({ mails: drei() });
       const versuche = [];
-      const f = mitEingriff(google({ mails }), (m, p) => {
+      const f = mitEingriff(base, (m, p) => {
         if (m === 'DELETE') {
           versuche.push(p);
           if (p !== 'drafts/r-2') return undefined;
-          if (lage === 'weg') delete mails.alt2;
+          if (lage === 'weg') delete base.mails.alt2;
           return del();
         }
-        return lage === 'unlesbar' && p === 'drafts' && versuche.includes('drafts/r-2') ? antwort(500) : undefined;
+        return lage === 'unlesbar' && p === 'drafts/r-2' && versuche.includes('drafts/r-2') ? antwort(500) : undefined;
       });
       const r = await call(runMail, loeschen(1, 2, 3), { fetchImpl: f, env });
       assert.deepEqual(status(r), soll, `${name}: ${r.err}`);
@@ -339,7 +341,7 @@ test('draft-delete: eine Sicherung scheitert → kein DELETE, keine Sicherung bl
   }
 });
 
-test('draft-delete, Gegenprobe: andere Nachricht fehlt danach oder Verlauf nicht lesbar → ok:false, ACHTUNG', async (t) => {
+test('draft-delete, Gegenprobe: andere Nachricht fehlt danach oder Verlauf nicht lesbar → ok:false, Exit 1, nicht wiederholen', async (t) => {
   const kopf = (id) => ({ id, threadId: 't-1', labelIds: ['INBOX'], payload: { headers: [] } });
   const faelle = {
     'Nachricht fehlt': () => antwort(200, { id: 't-1', messages: [kopf('kunde1')] }),
@@ -355,7 +357,8 @@ test('draft-delete, Gegenprobe: andere Nachricht fehlt danach oder Verlauf nicht
       return weg && p === 'threads/t-1' ? danach() : undefined;
     });
     const r = await call(runMail, loeschen(1), { fetchImpl: f, env });
-    assert.equal(r.code, 0, `${name}: ${r.err}`);
+    assert.equal(r.code, 1, `${name}: ${r.err}`);
+    assert.match(r.err, /1 gelöscht \(r-1\).*Gegenprobe nicht bestanden, NICHT wiederholen/, name);
     assert.equal(r.json.gegenprobe.ok, false, name);
     assert.match(r.json.hinweis, /ACHTUNG/, name);
     assert.equal(draftCalls(f).length, 1, name);
@@ -366,7 +369,10 @@ test('deleteCheckedDraft: fremdes Postfach, ungültige IDs, fehlende oder andere
   const methoden = [];
   const f = async (url, init = {}) => {
     methoden.push(init.method ?? 'GET');
-    return antwort(200, /\/profile$/.test(new URL(url).pathname) ? { emailAddress: 'owner@example.org' } : { drafts: [{ id: 'r-1', message: { id: 'm-1', threadId: 't-1' } }] });
+    const p = new URL(url).pathname;
+    if (p.endsWith('/profile')) return antwort(200, { emailAddress: 'owner@example.org' });
+    if (p.endsWith('/drafts/r-1')) return antwort(200, { id: 'r-1', message: { id: 'm-1', threadId: 't-1', labelIds: ['DRAFT'], raw: b64('neu') } });
+    return antwort(200, { drafts: [{ id: 'r-1', message: { id: 'm-1', threadId: 't-1' } }] });
   };
   for (const [o, muster] of [
     [{ expectedMailbox: 'mail@example.org' }, /gehört zu owner@example\.org.*nichts gelöscht$/],
@@ -376,9 +382,33 @@ test('deleteCheckedDraft: fremdes Postfach, ungültige IDs, fehlende oder andere
     [{ messageId: ['m-1', 'm-2'] }, /ungültig; nichts gelöscht$/],
     [{ draftId: undefined }, /Entwurfs-ID.*nichts gelöscht$/],
     [{ draftId: 'r-2' }, /anderen Entwurf.*nichts gelöscht$/],
+    [{ previousRaw: undefined }, /previousRaw.*nichts gelöscht$/],
+    [{}, /seit dem Lesen geändert.*nichts gelöscht$/],
   ]) {
-    await assert.rejects(gmail.deleteCheckedDraft({ token: 'T', expectedMailbox: 'owner@example.org', draftId: 'r-1', messageId: 'm-1', threadId: 't-1', ...o, fetchImpl: f }),
+    await assert.rejects(gmail.deleteCheckedDraft({ token: 'T', expectedMailbox: 'owner@example.org', draftId: 'r-1', messageId: 'm-1', threadId: 't-1', previousRaw: b64('alt'), ...o, fetchImpl: f }),
       (e) => muster.test(e.message) && e.nichtsGeschrieben === true, String(muster));
   }
   assert.ok(methoden.every((m) => m === 'GET'));
+});
+
+test('draft-delete nimmt dieselbe Sperre wie draft --replace: Verlauf belegt → Exit 4, keiner gelöscht; danach sind alle Sperren frei', async (t) => {
+  const { lockThread } = await import('../src/mail/thread-lock.js');
+  const { env, dir } = setup(t);
+  const f = google({ mails: drei() });
+  const frei = await lockThread({ mailbox: FROM, threadId: 't-2' });
+  const r = await call(runMail, loeschen(1, 2, 3), { fetchImpl: f, env });
+  await frei();
+  assert.equal(r.code, 4, r.err);
+  assert.match(r.json.entwuerfe[1].grund, /anderer Aufruf/);
+  assert.equal(draftCalls(f).length, 0);
+  assert.deepEqual(sicherungen(dir), []);
+  assert.equal((await call(runMail, loeschen(1, 2, 3), { fetchImpl: f, env })).code, 0, 'Sperren wieder frei');
+});
+
+test('unvollständiger Entwurf fällt schon im Probelauf auf: kein Löschbefehl, also keine Rückfrage für nichts', async (t) => {
+  const { env } = setup(t);
+  const r = await call(runMail, PROBE, { fetchImpl: google({ mails: drei({ alt1: entwurf(1, { raw: b64('kein MIME') }) }) }), env });
+  assert.equal(r.code, 4, r.err);
+  assert.match(r.json.entwuerfe[0].grund, /Sicherung nicht möglich/);
+  assert.equal(r.json.loeschbefehl, undefined);
 });

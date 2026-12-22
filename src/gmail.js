@@ -409,20 +409,47 @@ export async function updateCheckedDraft({ token, expectedMailbox, messageId, pr
 }
 
 /**
- * Genau einen Entwurf endgültig löschen (drafts.delete, kein Papierkorb). `messageId` ist die Nachrichten-ID der
- * Fassung, die gelöscht werden soll, `threadId` ihr Verlauf; die Entwurfs-ID wird unmittelbar vorher aufgelöst, eine
- * inzwischen bearbeitete Fassung bleibt also stehen. Kein zweiter Versuch; vorher sichern muss der Aufrufer. Ist sicher
- * nichts gelöscht (Fehler vor dem Aufruf oder Absage 4xx), trägt der Fehler `nichtsGeschrieben: true`.
+ * Entwurfs-ID zu einer Nachrichten-ID, mit Profil-Prüfung: gehört der Token zu genau diesem Postfach, gibt es genau einen
+ * Entwurf dazu und ist es der erwartete (`draftId`, wenn angegeben)? Liest nur IDs, schreibt nichts.
+ */
+export async function checkedDraftId({ token, expectedMailbox, messageId, threadId, draftId = null, fetchImpl = fetch }) {
+  const want = wantedMailbox(expectedMailbox);
+  if (typeof messageId !== 'string') throw new Error('Gmail-Entwurf: Nachrichten-ID ungültig');
+  await assertProfile({ token, want, fetchImpl, nichts: 'nichts gelöscht' });
+  const id = await resolveDraftId({ token, mailbox: want, messageId, threadId, fetchImpl });
+  if (draftId != null && id !== draftId) throw new Error('Gmail-Entwurf: Nachrichten-ID gehört zu einem anderen Entwurf');
+  return id;
+}
+
+/** Gibt es den Entwurf noch? Nachlesen nach unklarem Löschen; false nur bei 404, jeder andere Fehler wirft. */
+export async function draftExists({ token, mailbox, draftId, fetchImpl = fetch }) {
+  if (typeof draftId !== 'string' || !DRAFT_ID_RE.test(draftId)) throw new Error('Gmail-Entwurf: Entwurfs-ID ungültig');
+  try {
+    const d = await rawGet({ token, mailbox, path: `drafts/${draftId}`, params: { format: 'minimal', fields: 'id' }, fetchImpl });
+    if (d.id !== draftId) throw new GmailReadError('Gmail-Entwurf: Antwort ohne passende Entwurfs-ID');
+    return true;
+  } catch (e) {
+    if (e?.status === 404) return false;
+    throw e;
+  }
+}
+
+/**
+ * Genau einen Entwurf endgültig löschen (drafts.delete, kein Papierkorb). `draftId`, `messageId`, `threadId` und
+ * `previousRaw` (raw aus messages.get, die gesicherte Fassung) beschreiben, was gelöscht werden soll; direkt vor dem
+ * Löschen wird der Entwurf damit verglichen, eine inzwischen bearbeitete Fassung bleibt stehen (Restlücke siehe
+ * assertDraftUnchanged). Kein zweiter Versuch; vorher sichern muss der Aufrufer. Ist sicher nichts gelöscht (Fehler vor
+ * dem Aufruf oder Absage 4xx), trägt der Fehler `nichtsGeschrieben: true`.
  * @returns {Promise<{ draftId: string, mailbox: string }>}
  */
-export async function deleteCheckedDraft({ token, expectedMailbox, messageId, threadId, fetchImpl = fetch }) {
-  let want; let draftId;
+export async function deleteCheckedDraft({ token, expectedMailbox, draftId, messageId, threadId, previousRaw, fetchImpl = fetch }) {
+  let want;
   try {
+    if (typeof draftId !== 'string' || !DRAFT_ID_RE.test(draftId)) throw new Error('Gmail-Entwurf: Entwurfs-ID fehlt oder ist ungültig');
+    if (typeof previousRaw !== 'string' || !previousRaw) throw new Error('Gmail-Entwurf: previousRaw (gesicherte Fassung) fehlt');
     want = wantedMailbox(expectedMailbox);
-    if (typeof messageId !== 'string') throw new Error('Gmail-Entwurf: Nachrichten-ID ungültig');
-    await assertProfile({ token, want, fetchImpl, nichts: 'nichts gelöscht' });
-    draftId = await resolveDraftId({ token, mailbox: want, messageId, threadId, fetchImpl });
-    assertNoSend(`drafts/${draftId}`);
+    await checkedDraftId({ token, expectedMailbox: want, messageId, threadId, draftId, fetchImpl });
+    await assertDraftUnchanged({ token, mailbox: want, draftId, messageId, threadId, previousRaw, fetchImpl });
   } catch (e) {
     if (!/nichts gelöscht$/.test(e.message)) e.message = `${e.message}; nichts gelöscht`;
     throw Object.assign(e, { nichtsGeschrieben: true });

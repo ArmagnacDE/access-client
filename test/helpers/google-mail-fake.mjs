@@ -20,6 +20,9 @@ export const KONFIG = {
 const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const SA = { type: 'service_account', client_email: 'mail-test@p.iam.gserviceaccount.com', private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }) };
 
+/** Der Schlüssel der Attrappe (für den Mail-Entwurfsdienst, der ihn als Objekt bekommt). */
+export const SA_KEY = SA;
+
 const claimsOf = (assertion) => JSON.parse(Buffer.from(String(assertion).split('.')[1], 'base64url').toString('utf8'));
 
 const wort = (v) => v.replace(/=\?UTF-8\?B\?([^?]*)\?=/gi, (_, b) => Buffer.from(b, 'base64').toString('utf8'));

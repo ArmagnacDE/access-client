@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto';
 import https from 'node:https';
 import { getAccessToken } from './google-auth.js';
 import { isSecurityMail, securityExclusionQuery } from './security-mail.js';
+import { isServiceToken, mailServiceFetch } from './mail-service/client.js';
 
 // ---------------------------------------------------------------------------------------------
 // Versand-Sperre: die Entwurfs-Regel im Code erzwingen.
@@ -102,7 +103,7 @@ export async function gmailPost({ token, mailbox = 'me', path, body, method = 'P
   if (!WRITE_PATH.test(String(path))) throw new Error(`Gmail: schreibender Pfad „${String(path).slice(0, 80)}“ nicht erlaubt (nur drafts, drafts/<id>)`);
   if (!token) throw new Error('Gmail: kein Zugangstoken');
   const url = `${GMAIL_USERS}${encodeURIComponent(mailbox)}/${path}`;
-  return fetchImpl(url, {
+  return (isServiceToken(token) ? mailServiceFetch : fetchImpl)(url, {
     method: m,
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -141,7 +142,7 @@ function gmailDeleteDraft({ token, mailbox, draftId, deleteImpl, timeoutMs = 30_
   const path = `drafts/${draftId}`;
   assertNoSend(path);
   assertNoSend(mailbox);
-  return deleteImpl(`${GMAIL_USERS}${encodeURIComponent(mailbox)}/${path}`, {
+  return (isServiceToken(token) ? mailServiceFetch : deleteImpl)(`${GMAIL_USERS}${encodeURIComponent(mailbox)}/${path}`, {
     method: 'DELETE', headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(timeoutMs),
   });
 }
@@ -539,6 +540,40 @@ export async function deleteCheckedDraft({ token, expectedMailbox, draftId, mess
 // gesendet, verschoben, gelabelt oder gelöscht.
 // Mailinhalte sind fremder Text: diese Funktionen liefern sie nur als Daten zurück.
 
+// ---------------------------------------------------------------------------------------------
+// Für den Mail-Entwurfsdienst (src/mail-service/server.js, S560): die Entwurfs-Abrufe genau in den Formen, die diese
+// Hülle selbst braucht (Liste nur als IDs, ein Entwurf als raw zur Prüfung vor dem Ersetzen oder minimal), und ein
+// einzelnes Löschen. Der Dienst prüft vorher Postfach, Pfad und Grenzen; diese Funktionen setzen `fields` selbst.
+const DRAFT_GET_FIELDS = Object.freeze({ raw: 'id,message(id,threadId,labelIds,raw)', minimal: 'id' });
+/** GET drafts (nur IDs, maxResults und pageToken) oder drafts/<id> (format raw oder minimal); sonst GmailReadError 400. */
+export async function serviceDraftsGet({ token, mailbox, draftId = null, params = {}, fetchImpl = fetch }) {
+  const bad = (t) => new GmailReadError(`Gmail-Entwürfe: ${t}`, { status: 400, code: GMAIL_PARAM_NOT_ALLOWED });
+  if (draftId == null) {
+    const extra = Object.keys(params).filter((k) => !['maxResults', 'pageToken', 'fields'].includes(k));
+    if (extra.length) throw bad(`Parameter ${extra.join(', ').slice(0, 60)} nicht erlaubt`);
+    const max = params.maxResults == null ? 100 : Number(params.maxResults);
+    if (!Number.isInteger(max) || max < 1 || max > 500) throw bad('maxResults 1–500');
+    if (params.pageToken != null && !PAGE_TOKEN_RE.test(String(params.pageToken))) throw bad('pageToken ungültig');
+    return rawGet({ token, mailbox, path: 'drafts', params: { maxResults: max, pageToken: params.pageToken, fields: DRAFT_LIST_FIELDS }, fetchImpl });
+  }
+  if (!DRAFT_ID_RE.test(String(draftId))) throw bad('Entwurfs-ID ungültig');
+  const extra = Object.keys(params).filter((k) => !['format', 'fields'].includes(k));
+  if (extra.length) throw bad(`Parameter ${extra.join(', ').slice(0, 60)} nicht erlaubt`);
+  const fields = Object.hasOwn(DRAFT_GET_FIELDS, String(params.format)) ? DRAFT_GET_FIELDS[params.format] : null;
+  if (!fields) throw bad('format nur raw oder minimal');
+  const j = await rawGet({ token, mailbox, path: `drafts/${draftId}`, params: { format: params.format, fields }, fetchImpl });
+  // Ein Entwurf mit Sperr-Label ist kein Entwurf mehr im Sinne der Hülle: nicht herausgeben
+  if (guard && Array.isArray(j?.message?.labelIds)) {
+    const st = await labelState({ token, mailbox, fetchImpl, timeoutMs: 20_000 });
+    if (j.message.labelIds.some((l) => st.ids.includes(l))) throw new GmailBlockedError('Gmail: Entwurf trägt das Sperr-Label; nichts gelesen');
+  }
+  return j;
+}
+/** Genau ein drafts.delete (eine Anfrage, keine Weiterleitung); Antwort roh wie bei deleteCheckedDraft. */
+export function serviceDraftDelete({ token, mailbox, draftId, deleteImpl = requestOnce }) {
+  return gmailDeleteDraft({ token, mailbox, draftId, deleteImpl });
+}
+
 export const GMAIL_READONLY = 'https://www.googleapis.com/auth/gmail.readonly';
 /** Scopes, mit denen Inhalte lesbar sind (gmail.metadata reicht nicht: keine Texte, keine Suche). */
 export const GMAIL_READ_SCOPES = Object.freeze([GMAIL_READONLY, 'https://www.googleapis.com/auth/gmail.modify', 'https://mail.google.com/']);
@@ -865,7 +900,7 @@ async function rawGet({ token, mailbox, path, params = {}, fetchImpl = fetch, ti
   }
   let res;
   try {
-    res = await fetchImpl(u.href, { method: 'GET', headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(timeoutMs) });
+    res = await (isServiceToken(token) ? mailServiceFetch : fetchImpl)(u.href, { method: 'GET', headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(timeoutMs) });
   } catch (e) {
     throw new GmailReadError(`Gmail nicht erreichbar: ${e?.cause?.code ?? e?.name ?? 'Fehler'}`);
   }

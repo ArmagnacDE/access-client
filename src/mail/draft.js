@@ -6,6 +6,7 @@
 
 import { createCheckedDraft, emailOf, GMAIL_COMPOSE, GMAIL_READONLY, gmailGet, headerOf, msgIdList, updateCheckedDraft } from '../gmail.js';
 import { AccessReadError } from '../read/accounts.js';
+import { draftLink } from './draft-link.js';
 import {
   addressesOf, attachmentNames, draftBackupDir, DraftExistsError, draftSummary, draftThreadId, isDraft, looksLikeReply, mailToken, MESSAGE_ID_RE, messageOrNull,
   probe, readDraftMessage, removeBackup, ReplaceMismatchError, ReplaceUnverifiedError, sameDraft, saveDraftBackup, threadDrafts,
@@ -228,9 +229,11 @@ async function replaceDraft({ readToken, mailbox, threadId, alt, raw, backupDir,
 /**
  * @param {{ keyFile: string, mailbox: string, to?: string|string[]|null, cc?: string|string[]|null, subject?: string|null,
  *   text?: string, html?: string, replyTo?: string|null, quote?: boolean, attachments?: Array<{ filename, mime, bytes: Buffer }>,
- *   replace?: string|null, backupDir?: string, probeDelaysMs?: number[], fetchImpl?: typeof fetch }} o
+ *   replace?: string|null, backupDir?: string, probeDelaysMs?: number[], draftLinks?: Object<string, string>, fetchImpl?: typeof fetch }} o
  *   quote (Standard true): bei replyTo den Body der Ausgangsmail unten zitieren wie Gmail
  *   zitat in der Antwort: true, wenn das Zitat im Entwurf steht; scheitert nur sein Bau, false mit zitatGrund.
+ *   draftLinks (ab v1.16.0): je Postfach (klein geschrieben) der Anfang des Links auf einen Entwurf, siehe draft-link.js;
+ *   ohne Eintrag zeigt `link` wie bisher auf die Entwürfe in Gmail.
  *   quoteBuilder nur für Tests (Standard buildQuote).
  *   replace: Nachrichten-ID des alten Entwurfs im selben Verlauf, den dieser hier ersetzt; der alte wird vorher nach
  *   backupDir gesichert. Ohne replyTo (ab v1.14.1) nur für eine neue Mail, die allein in ihrem Verlauf liegt; to und
@@ -241,7 +244,7 @@ async function replaceDraft({ readToken, mailbox, threadId, alt, raw, backupDir,
  *   dass richtig ersetzt ist: ReplaceUnverifiedError, nicht wiederholen.
  * @returns {Promise<{ postfach, entwurfId, nachrichtId, verlauf, an, cc, betreff, anhaenge, zitat, zitatGrund?, ersetzt?, gegenprobe?, link }>}
  */
-export async function draftMail({ keyFile, mailbox, to = null, cc = null, subject = null, text, html, replyTo = null, quote = true, attachments = [], replace = null, backupDir = draftBackupDir(), probeDelaysMs, fetchImpl = fetch, quoteBuilder = buildQuote }) {
+export async function draftMail({ keyFile, mailbox, to = null, cc = null, subject = null, text, html, replyTo = null, quote = true, attachments = [], replace = null, backupDir = draftBackupDir(), probeDelaysMs, draftLinks = {}, fetchImpl = fetch, quoteBuilder = buildQuote }) {
   if (!keyFile || !mailbox) throw new Error('draftMail: keyFile und mailbox sind Pflicht');
   if ((typeof text === 'string') === (typeof html === 'string')) throw new AccessReadError('genau eins von text oder html', { usage: true });
   if (!replyTo && (!to || !subject)) throw new AccessReadError('to und subject sind Pflicht (oder replyTo)', { usage: true });
@@ -278,7 +281,7 @@ export async function draftMail({ keyFile, mailbox, to = null, cc = null, subjec
     anhaenge: attachments.map((a) => ({ datei: a.filename, bytes: a.bytes.length })),
     zitat, ...(zitatGrund ? { zitatGrund } : {}),
     ...(r.ersetzt ? { ersetzt: r.ersetzt, gegenprobe: r.gegenprobe } : {}),
-    link: `https://mail.google.com/mail/?authuser=${encodeURIComponent(r.mailbox)}#drafts`,
+    link: draftLink({ mailbox: r.mailbox, threadId: r.threadId, draftLinks }),
   });
   if (!reply && replace == null) return fertig(await createCheckedDraft({ ...draft, token: await composeToken() }));
   // Je Verlauf ein Entwurf: Liegt schon einer da, wird er mit replace ersetzt, sonst nichts angelegt. Die Sperre hält

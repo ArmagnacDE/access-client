@@ -44,8 +44,8 @@ const betreffKern = (b) => String(b ?? '').replace(/^(\s*(re|aw|antw)\s*:)+/i, '
  * ihrem eigenen Verlauf `t-<id>`. Mit `draftId` steht sie in der Entwurfsliste; PUT drafts/<id> ersetzt sie (neue
  * Nachrichten-ID, wie am echten Gmail beobachtet), DELETE drafts/<id> entfernt sie, POST drafts legt eine an. PUT und POST
  * lesen das gesendete MIME samt Anhängen; ohne In-Reply-To oder mit fremdem Betreff landet der Entwurf wie laut API-Schema
- * in einem neuen Verlauf. Mit `keepThread` bleibt er im angegebenen Verlauf (was Gmail bei
- * einem alleinstehenden Entwurf tut, ist nicht belegt). `f.mails`: der aktuelle Stand (eigene Kopie), änderbar.
+ * in einem neuen Verlauf. Mit `keepThread` bleibt er im angegebenen Verlauf (so am
+ * echten Gmail bei einem alleinstehenden Entwurf einmal beobachtet, 22.12.2026, nicht zugesichert). `f.mails`: der aktuelle Stand (eigene Kopie), änderbar.
  */
 export function google({ boxes = [`sascha@${DOM}`, `hello@${DOM}`, `mail@${DOM}`, `warehouse@${DOM}`], mails: start = {}, keepThread = false } = {}) {
   const log = [];
@@ -96,6 +96,7 @@ export function google({ boxes = [`sascha@${DOM}`, `hello@${DOM}`, `mail@${DOM}`
         if (!who.scope.includes('gmail.compose')) return ok({ error: { message: 'insufficient scopes' } }, 403);
         return ok({ id: mails[e].draftId, message: nachricht(e, u.searchParams.get('format')) });
       }
+      if (p.startsWith('drafts/') && who.scope.includes('gmail.compose')) return ok({ error: { message: 'not found' } }, 404);
       if (!who.scope.includes('gmail.readonly')) return ok({ error: { message: 'Request had insufficient authentication scopes.' } }, 403);
       if (p === 'labels') return ok({ labels: [{ id: 'INBOX', name: 'INBOX' }, { id: 'Label_S', name: 'agent-no-read' }] });
       if (p === 'messages') return ok({ messages: Object.keys(mails).map((id) => ({ id, threadId: verlaufOf(id) })) });

@@ -22,7 +22,7 @@ Abweichungen stehen unter „Änderungen gegenüber der Herkunft“.
 | `access-client/security-mail` | Merkmale von Sicherheitsmails (Betreffe, Absender): eine Liste für Gmail-Filter und Wächter (ab v1.3.0) |
 | `access-client/gmail-setup` | Sperr-Label und Filter je Postfach anlegen, nur Fehlendes, nie löschen (ab v1.3.0) |
 | `access-client/mail-guard` | Mail-Wächter: Filter, Weiterleitungen und Delegierungen gegen den gesicherten Stand, Gesendete mit unbekanntem Client, 2FA-Mails ohne Sperr-Label; nur lesend, dazu der Befehl `mail-guard` (ab v1.4.0) |
-| `access-client/mail` | `draftMail`: ein Mail-Entwurf über das delegierte Dienstkonto, auch als Antwort in einen Verlauf, ab v1.14.0 mit `replace` anstelle eines vorhandenen Entwurfs (ab v1.14.1 auch einer neuen Mail ohne Ausgangsmail); der Kern von `access-mail` (ab v1.3.0) |
+| `access-client/mail` | `draftMail`: ein Mail-Entwurf über das delegierte Dienstkonto, auch als Antwort in einen Verlauf, ab v1.14.0 mit `replace` anstelle eines vorhandenen Entwurfs (ab v1.14.1 auch einer neuen Mail ohne Ausgangsmail); der Kern von `access-mail draft` (ab v1.3.0). Löschen gibt es nur im Befehl (`draft-delete`), nicht als Paket-Export |
 | `access-client/read/google` | nur lesende Drive- und Sheets-Aufrufe mit übergebenem Token (nur GET auf feste Pfade), dieselben, die `access-read` nutzt; für Werkzeuge, die ihr Token selbst holen, z. B. OpenClaw-Lesewerkzeuge (ab v1.2.0) |
 
 Im Repo liegen keine Zugangsdaten. Google-Credentials erwartet das Paket unter `~/.config/gsheets/` (ersetzbar mit
@@ -87,6 +87,12 @@ export * from 'access-client/gmail';
   Prüfung nicht. Die alte Fassung ist nach dem PUT weg; sichern muss der Aufrufer (`draftMail` tut es). `gmailGet` lässt
   `drafts` weiter nicht zu. Für einen Entwurf, der allein in seinem Verlauf liegt, ab v1.14.1 `standaloneThreadId` statt
   `reply`: Dann darf die Antwort einen anderen Verlauf nennen (`threadId` im Ergebnis), mit `reply` bleibt das ein Fehler.
+- **Entwurf löschen (ab v1.15.0):** `deleteCheckedDraft({ token, expectedMailbox, draftId, messageId, threadId, previousRaw })`
+  ist der einzige Weg zu einem DELETE und kennt nur `drafts/<id>`; Nachrichten und Verläufe löschen, Papierkorb,
+  `batchDelete` und jeder Versand bleiben gesperrt. Gmail löscht endgültig, ohne Papierkorb. Vorher prüft die Funktion
+  Profil, Entwurfs-ID, Nachrichten-ID, Verlauf und Inhalt wie beim Ersetzen, kein zweiter Versuch. Sicher nichts gelöscht:
+  Fehler mit `nichtsGeschrieben: true`; bei 5xx oder Abbruch „evtl. gelöscht“. Nur lesend dazu: `checkedDraftId` (Entwurfs-ID
+  zur Nachrichten-ID, mit Profil-Prüfung) und `draftExists` (gibt es den Entwurf noch?). Kein neuer Scope: `gmail.compose`.
 
 ## Dienstkonto-Token: Wiederholung bei vorübergehenden Fehlern (ab v1.12.0)
 
@@ -385,9 +391,10 @@ access-mail draft --from <postfach> --reply-to <mail-id> (--body … | --body-fi
   `--to` und `--subject` sind Pflicht (sonst Exit 2 vor jedem Netzzugriff), zitiert wird nichts, der Betreff darf sich
   ändern. Den Verlauf liest der Befehl aus dem alten Entwurf. Liegt darin irgendeine andere Nachricht (empfangen, gesendet,
   ein zweiter Entwurf, auch im Papierkorb), ist nichts geändert (Exit 1), und die Meldung nennt ihre IDs: Für eine Antwort
-  gehört `--reply-to` dazu. Ebenso, wenn der Entwurf Antwort-Kopfzeilen trägt (Ausgangsmail gelöscht). Alle übrigen Prüfungen, die Sperre, die Sicherung und die Gegenprobe gelten wie oben.
-  **Verlauf:** Ob Gmail den Verlauf eines alleinstehenden Entwurfs beim Ersetzen behält, vor allem mit neuem Betreff, ist
-  nicht belegt. Nennt die Antwort dieselbe Entwurfs-ID, aber einen anderen Verlauf, läuft die Gegenprobe dort, und
+  gehört `--reply-to` dazu. Ebenso, wenn der Entwurf wie eine Antwort aussieht (Antwort-Kopfzeilen, Betreff mit Re/Aw,
+  Zitat). Alle übrigen Prüfungen, die Sperre, die Sicherung und die Gegenprobe gelten wie oben.
+  **Verlauf:** Am echten Gmail blieb ein alleinstehender Entwurf beim Ersetzen in seinem Verlauf (ein Lauf, 22.12.2026);
+  zugesichert ist das nicht. Nennt die Antwort dieselbe Entwurfs-ID, aber einen anderen Verlauf, läuft die Gegenprobe dort, und
   zusätzlich darf die alte Nachricht nicht mehr als Entwurf daliegen (`gegenprobe.alterEntwurfWeg`); `verlauf` in der
   Ausgabe ist dann der neue. Mit `--reply-to` bleibt ein anderer Verlauf ein Fehler. Bibliothek: `replace` ohne `replyTo`.
 - **Update (v1.14.0) für Aufrufer der Bibliothek:** `draftMail` mit `replyTo` wirft jetzt `DraftExistsError`
@@ -396,14 +403,37 @@ access-mail draft --from <postfach> --reply-to <mail-id> (--body … | --body-fi
   `ReplaceUnverifiedError` (`ersetzt.sicherung`, nicht wiederholen). `updateCheckedDraft` verlangt `previousRaw`, die gesicherte
   Fassung. Der Befehl kennt dafür Exit 3; wer jeden Exit ≠ 0 als „evtl. angelegt“ wertet, sollte ihn
   eigens behandeln (nichts angelegt, vorhandener Entwurf in der Ausgabe).
-- **Senden ist nicht erreichbar:** Es gibt nur `draft`; die Schreibwege sind `createCheckedDraft` → `drafts` und
-  `updateCheckedDraft` → `drafts/<id>` (`gmailPost` lehnt Versand-Pfade ab). `test/access-mail.test.mjs` probiert
-  Unterbefehle, Optionen und Pfad-Tricks durch und hält fest, dass nur `drafts.create` und `drafts.update` erreicht
-  werden. Entwürfe sind Kommunikationsinhalte: Senden macht ein
+- **`draft-delete` (ab v1.15.0, Sascha 22.12.2026):** löscht ausdrücklich genannte Entwürfe **eines** Postfachs, höchstens
+  5 je Aufruf (die Rückfrage davor zeigt höchstens 512 Zeichen des Befehls), keiner doppelt. Gmail löscht sofort und
+  endgültig, ohne Papierkorb; echte Läufe nur mit Freigabe des Inhabers.
+  - **Probelauf** (ohne `--delete`): schreibt nichts, zeigt je Entwurf Empfänger, Betreff und `geaendert` (Gmails
+    `internalDate` dieser Fassung) und gibt als Letztes `loeschbefehl` aus, nur wenn alle Entwürfe die Prüfung bestehen.
+  - **`--delete`** gilt nur genau in der Form von `loeschbefehl`: volle Adresse, jeder Entwurf ausgeschrieben, nichts aus
+    Datei, stdin oder Umgebung, kein „alle“. So zeigt eine Rückfrage, die nur den Befehl kennt, was gelöscht wird.
+  - **Stand** `<Entwurfs-ID>@<Nachrichten-ID>.<Abdruck>`: Der Abdruck sind die ersten 12 Hex-Zeichen des SHA-256 über den
+    ganzen Entwurf. Die Nachrichten-ID allein reicht nicht: Das API-Schema sichert nicht zu, dass sie immer wechselt.
+  - **Ablauf:** Erst alle prüfen und alle sichern (`~/.local/state/access-mail/draft-backup/`, wie bei `--replace`). Ist einer
+    geändert, gesendet, verschwunden, nicht lesbar oder nicht sicherbar, wird **keiner** gelöscht (Exit 4). Dann je Entwurf
+    direkt vor dem Löschen noch einmal prüfen; bei Abweichung oder Absage Schluss, der Rest bleibt.
+  - **Restlücke:** Zwischen dieser letzten Prüfung und dem Löschen liegt ein kurzer Moment. Wer den Entwurf genau dann in
+    Gmail ändert, verliert die Änderung, sie steht auch nicht in der Sicherung. `drafts.delete` kennt keine Vorbedingung.
+    Die Sperre je Verlauf schützt nur vor weiteren `access-mail`-Aufrufen auf demselben Rechner.
+  - **Unklarer Ausgang** (5xx, Abbruch): kein zweites Löschen, nur nachlesen. Ist der Entwurf weg, gilt er als gelöscht und
+    es geht weiter; steht er noch da oder ist das nicht lesbar, ist er `unklar` und der Lauf endet.
+  - Danach Gegenprobe je Verlauf: gelöschte weg, alle übrigen Nachrichten noch da. Eine neue Mail ist kein Fehler.
+  - **Exit:** 0 = alle gelöscht und Gegenprobe bestanden bzw. Probelauf bestanden; **4 = sicher keiner gelöscht** (auch
+    Probelauf mit Mangel); 2 = Aufruf falsch, nichts gelöscht; 1 = alles andere, etwa teilweise gelöscht oder unklar: nicht
+    wiederholen, im Postfach nachsehen. Ein Fehler vor der Prüfung (Konfiguration, Postfach nicht erlaubt) ist auch Exit 1.
+    Die Ausgabe nennt je Entwurf `status` (gelöscht, nicht gelöscht, unklar), `grund` und `sicherung`.
+  - Die Sicherungen enthalten Kundeninhalte und werden nicht automatisch gelöscht.
+- **Senden ist nicht erreichbar:** Es gibt nur `draft` und `draft-delete`; die Schreibwege sind `createCheckedDraft` →
+  `drafts`, `updateCheckedDraft` und `deleteCheckedDraft` → `drafts/<id>` (Versand-Pfade sind gesperrt).
+  `test/access-mail.test.mjs` probiert Unterbefehle, Optionen und Pfad-Tricks durch und hält fest, dass nur
+  `drafts.create`, `drafts.update` und `drafts.delete` erreicht werden. Entwürfe sind Kommunikationsinhalte: Senden macht ein
   Mensch in Gmail.
 - `--body-file` und `--attach` nur aus den `downloadDirs` (aufgelöster Pfad), damit kein Schlüssel und keine Repo-Datei
   in einen Entwurf gerät; Anhänge höchstens 10, zusammen 15 MB. Bei 5xx oder Abbruch kein zweiter Versuch.
-- **Exit-Vertrag (S360 „Exit 2 nur vor dem einzigen schreibenden Aufruf“):** 0 = Entwurf angelegt bzw. ersetzt
+- **Exit-Vertrag von `draft` (S360 „Exit 2 nur vor dem einzigen schreibenden Aufruf“):** 0 = Entwurf angelegt bzw. ersetzt
   (Ersetzen: Gegenprobe bestanden); **3 = im
   Verlauf liegt schon ein Entwurf, sicher nichts angelegt** (ab v1.14.0); **2 = Aufruf
   falsch, sicher nichts angelegt**: jeder Aufruffehler (Argumente, Pflichtfelder, Adressen, Mail-ID, „Ausgangsmail ohne
@@ -501,6 +531,8 @@ mail-guard accept  --mailbox <adresse> --fingerprint "<abdruck>" [--state-dir <o
   `allowedScopes` (gemessen an der Token-Antwort, sonst per tokeninfo); neu `grantedScopesOf`, `assertScopesWithin`.
 - `op-vault`: das Präfix der zweiten Schreibweise ist Parameter (`schreibweisen(name, { prefix })`,
   `tresorSuche({ vaultGet, prefix })`); ohne Präfix gibt es nur die konfigurierte Schreibweise.
+- neu (v1.15.0) `access-mail draft-delete`: genannte Entwürfe löschen, Probelauf mit fertigem Löschbefehl, Exit 4;
+  `deleteCheckedDraft`, `checkedDraftId`, `draftExists` (Sascha 22.12.2026, Thema 139).
 - neu (v1.14.1) `access-mail draft --replace` ohne `--reply-to` für einen Entwurf, der eine neue Mail ist und allein in
   seinem Verlauf liegt; `updateCheckedDraft` mit `standaloneThreadId` und `beforeCheck` (Nina 22.12.2026). Was wie eine
   Antwort aussieht (Antwort-Kopfzeilen, Betreff mit Re/Aw, Zitat), bleibt unverändert und wird in Gmail bearbeitet.

@@ -419,6 +419,6 @@ test('Löschbefehl passt in die Rückfrage: 5 Entwürfe, längste Adresse und fe
   const stand = `r-${'9'.repeat(19)}@${'f'.repeat(16)}.${'a'.repeat(12)}`;
   const adresse = 'warehouse@armagnac.de';
   const befehl = ['access-mail', 'draft-delete', '--from', adresse, ...Array.from({ length: DELETE_MAX }, () => ['--draft', stand]).flat(), '--delete'].join(' ');
-  const FESTER_TEXT = 120; // Reserve; mit dem Text aus S530 (live-write-guard) abgleichen, bevor v1.15.0 installiert wird
+  const FESTER_TEXT = 120; // Reserve: Der Guard kürzt nur die Argumente auf 512 (company-docs #348), der feste Text kommt dazu
   assert.ok(befehl.length + FESTER_TEXT <= 512, `${befehl.length} + ${FESTER_TEXT}`);
 });

@@ -4,8 +4,8 @@
 // Senden gibt es hier nicht, technisch nicht erreichbar: Die schreibenden Aufrufe sind createCheckedDraft, mit --replace
 // updateCheckedDraft (beide nur über gmailPost auf `drafts` bzw. `drafts/<id>`) und für draft-delete deleteCheckedDraft
 // (löscht nur `drafts/<id>`; alle in src/gmail.js). Die Hülle lehnt jeden Versand-Pfad ab, bevor ein Netzzugriff
-// passiert, und test/access-mail.test.mjs hält fest, dass kein Unterbefehl und keine Option einen Versand-Endpunkt erreicht. Entwürfe sind Kommunikationsinhalte: Senden macht immer
-// Sascha in Gmail (feste Grenze 1 „Kunden erreichen“).
+// passiert, und test/access-mail.test.mjs hält fest, dass kein Unterbefehl und keine Option einen Versand-Endpunkt
+// erreicht. Entwürfe sind Kommunikationsinhalte: Senden macht immer Sascha in Gmail (feste Grenze 1 „Kunden erreichen“).
 //
 // Zugang: das domänenweit delegierte Dienstkonto aus mailDelegation (Konfiguration wie access-read), je Aufruf genau ein
 // Scope: gmail.compose für den Entwurf, gmail.readonly nur zum Lesen der Ausgangsmail einer Antwort. Die Ausgangsmail

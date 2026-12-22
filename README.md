@@ -22,7 +22,7 @@ Abweichungen stehen unter „Änderungen gegenüber der Herkunft“.
 | `access-client/security-mail` | Merkmale von Sicherheitsmails (Betreffe, Absender): eine Liste für Gmail-Filter und Wächter (ab v1.3.0) |
 | `access-client/gmail-setup` | Sperr-Label und Filter je Postfach anlegen, nur Fehlendes, nie löschen (ab v1.3.0) |
 | `access-client/mail-guard` | Mail-Wächter: Filter, Weiterleitungen und Delegierungen gegen den gesicherten Stand, Gesendete mit unbekanntem Client, 2FA-Mails ohne Sperr-Label; nur lesend, dazu der Befehl `mail-guard` (ab v1.4.0) |
-| `access-client/mail` | `draftMail`: ein Mail-Entwurf über das delegierte Dienstkonto, auch als Antwort in einen Verlauf; der Kern von `access-mail` (ab v1.3.0) |
+| `access-client/mail` | `draftMail`: ein Mail-Entwurf über das delegierte Dienstkonto, auch als Antwort in einen Verlauf, ab v1.14.0 mit `replace` anstelle eines vorhandenen Entwurfs; der Kern von `access-mail` (ab v1.3.0) |
 | `access-client/read/google` | nur lesende Drive- und Sheets-Aufrufe mit übergebenem Token (nur GET auf feste Pfade), dieselben, die `access-read` nutzt; für Werkzeuge, die ihr Token selbst holen, z. B. OpenClaw-Lesewerkzeuge (ab v1.2.0) |
 
 Im Repo liegen keine Zugangsdaten. Google-Credentials erwartet das Paket unter `~/.config/gsheets/` (ersetzbar mit
@@ -79,6 +79,13 @@ export * from 'access-client/gmail';
 - **Entwurf mit Profil-Prüfung:** `createCheckedDraft({ token, expectedMailbox, to, subject, html | text, attachments, cc, reply })`
   legt genau einen Entwurf an, und nur, wenn das Gmail-Profil des Tokens `expectedMailbox` ist. Bei 5xx oder
   Verbindungsabbruch kein zweiter Versuch (der Entwurf kann trotzdem entstanden sein), Fehler mit „NICHT wiederholen“.
+- **Entwurf ersetzen (ab v1.14.0):** `updateCheckedDraft({ …wie oben, messageId, previousRaw, reply: { threadId, … } })`
+  ändert genau den Entwurf mit dieser Nachrichten-ID in diesem Verlauf (PUT `drafts/<id>`), mit denselben Prüfungen und
+  ohne zweiten Versuch. Die Entwurfs-ID löst `resolveDraftId` vorher auf (holt nur IDs, festes `fields`). Direkt vor dem
+  PUT wird der eine Entwurf noch einmal gelesen und mit `previousRaw` verglichen, der gesicherten Fassung: Eine von Hand
+  weitergeschriebene bleibt stehen, auch wenn Gmail die Nachrichten-ID nicht gewechselt hätte. Der Inhalt verlässt die
+  Prüfung nicht. Die alte Fassung ist nach dem PUT weg; sichern muss der Aufrufer (`draftMail` tut es). `gmailGet` lässt
+  `drafts` weiter nicht zu.
 
 ## Dienstkonto-Token: Wiederholung bei vorübergehenden Fehlern (ab v1.12.0)
 
@@ -316,6 +323,7 @@ den Versionskommentar in mail-replies.mjs nachziehen.
 access-mail draft --from <postfach> --to <adresse>[,…] --subject <betreff> (--body <text> | --body-file <datei>)
                   [--cc <adresse>[,…]] [--html] [--attach <datei>]…
 access-mail draft --from <postfach> --reply-to <mail-id> (--body … | --body-file …) [--to …] [--subject …] [--no-quote]
+                  [--replace <nachrichten-id des alten Entwurfs>]
 ```
 
 - Legt **einen** Entwurf im gewählten Postfach an (über `mailDelegation`, Scope `gmail.compose`), prüft vorher das
@@ -339,18 +347,59 @@ access-mail draft --from <postfach> --reply-to <mail-id> (--body … | --body-fi
 - **Update (v1.13.0) für Aufrufer der Bibliothek:** Das Zitat ist auch in `draftMail` (`access-client/mail`) Standard,
   nicht nur im Befehl. Wer `draftMail` mit `replyTo` aufruft, etwa das Unraid-Werkzeug `mail_draft`, bekommt nach dem
   Update unten das Zitat der Ausgangsmail und liest sie dafür mit `format=full`. Abschalten: `quote: false` übergeben.
-- **Senden ist nicht erreichbar:** Es gibt nur `draft`; der einzige Schreibweg ist `createCheckedDraft` → `drafts`
-  (`gmailPost` lehnt Versand-Pfade ab). `test/access-mail.test.mjs` probiert Unterbefehle, Optionen und Pfad-Tricks
-  durch und hält fest, dass nur `drafts.create` erreicht wird. Entwürfe sind Kommunikationsinhalte: Senden macht ein
+- **Ein Entwurf je Verlauf (ab v1.14.0, Sascha 22.12.2026):** Liegt im Verlauf der Ausgangsmail schon ein Entwurf (nicht
+  im Papierkorb), legt `--reply-to` keinen zweiten an: **Exit 3**, die JSON-Ausgabe nennt unter `vorhandeneEntwuerfe`
+  jeden mit `nachrichtId`, Empfänger, Betreff und Datum. Geprüft wird nur dieser Verlauf, nicht andere Mails an dieselbe
+  Adresse. Der ganze Verlauf geht dafür durch den Wächter: Enthält er irgendwo eine Sicherheitsmail, gibt es keinen
+  Entwurf (Exit 1). Fehlt die Ausgangsmail in der Antwort, gilt sie als unvollständig (Exit 1, nichts angelegt).
+  **Gleichzeitige Aufrufe:** Von der Prüfung bis nach dem Schreiben hält der Befehl eine Sperre je Postfach und Verlauf
+  (`src/mail/thread-lock.js`, abstrakter Unix-Socket, nur Linux); ein zweiter Aufruf bricht sofort ab (Exit 1, nichts
+  geschrieben). Der Kernel gibt sie mit dem Ende des Prozesses frei, es bleibt nichts zum Aufräumen. Sie gilt je Rechner
+  bzw. je Container: Rufen zwei Rechner im selben Augenblick denselben Verlauf auf, können weiter zwei Entwürfe entstehen.
+- **`--replace <nachrichten-id>` (ab v1.14.0):** ersetzt genau diesen Entwurf. Alles Folgende wird vor dem Schreiben
+  geprüft; passt etwas nicht, ist nichts geändert (Exit 1):
+  - Er liegt im Verlauf der Ausgangsmail, trägt `DRAFT` und hat noch diese Nachrichten-ID.
+  - Hat er Anhänge oder eingebettete Bilder und der Aufruf kein `--attach`: Abbruch mit den Namen, denn sie gingen verloren.
+  - Weichen seine Empfänger ab: Abbruch, `abweichungen` in der Ausgabe nennt sie. Bewusst entscheiden: `--to`, `--cc`,
+    `--cc ''` für ohne Kopie (Bibliothek: `to`, `cc`, `cc: []`). Für Bcc und einen anderen Absender als das Postfach (auch
+    einen Alias) gibt es keinen Schalter; solche Entwürfe bearbeitet man in Gmail.
+  - Die Ausgangsmail hat eine verwertbare `Message-ID` und der Betreff ist ihrer (bis auf „Re:“, „AW:“, „Antw:“); sonst
+    fiele der Entwurf aus dem Verlauf. Ohne `--replace` prüft `--reply-to` das wie bisher nicht: Der neue Entwurf kann
+    dann in einem eigenen Verlauf landen.
+  - Die alte Fassung ist vollständig gesichert (`~/.local/state/access-mail/draft-backup/…eml`, Datei 600, nie in einem
+    Git-Repo). Einen fehlenden Ordner legt der Befehl mit 700 an, einen vorhandenen lässt er, wie er ist, und lehnt ihn ab,
+    wenn andere darin schreiben dürfen. Kaputtes base64url oder erkennbar abgeschnittenes MIME zählt nicht als Sicherung.
+    Die Sicherungen enthalten Kundeninhalte und werden nicht automatisch gelöscht.
+  - Direkt vor dem Schreiben liest er den Entwurf noch einmal und vergleicht ID, Verlauf und Inhalt mit der Sicherung.
+    **Restlücke:** Zwischen diesem Lesen und dem Schreiben liegt ein Augenblick, in dem ein Mensch speichern kann; diese
+    Änderung würde überschrieben und steht nicht in der Sicherung. Die Gmail-API bietet bei `drafts.update` keine
+    Vorbedingung, eine Garantie gibt es also nicht.
+
+  Danach die Gegenprobe: Im Verlauf liegt genau dieser eine Entwurf, und Betreff, Empfänger, Text und Zahl der Anhänge sind
+  die neuen (dass die Nachrichten-ID bei jeder Änderung wechselt, ist beobachtet, aber von Google nicht zugesichert). Nur
+  dann Exit 0 mit `ersetzt` (samt Pfad `sicherung`) und `gegenprobe`. Nicht bestanden, nicht lesbar oder die Antwort auf das
+  Schreiben unklar: **Exit 1** mit dem Pfad der Sicherung und „NICHT wiederholen, erst im Postfach nachsehen“.
+- **Update (v1.14.0) für Aufrufer der Bibliothek:** `draftMail` mit `replyTo` wirft jetzt `DraftExistsError`
+  (`entwuerfe`), wenn im Verlauf schon ein Entwurf liegt, etwa im Unraid-Werkzeug `mail_draft`. Ersetzen: `replace`
+  (optional `backupDir`); dann wirft es auch `ReplaceMismatchError` (`abweichungen`, nichts geändert) und
+  `ReplaceUnverifiedError` (`ersetzt.sicherung`, nicht wiederholen). `updateCheckedDraft` verlangt `previousRaw`, die gesicherte
+  Fassung. Der Befehl kennt dafür Exit 3; wer jeden Exit ≠ 0 als „evtl. angelegt“ wertet, sollte ihn
+  eigens behandeln (nichts angelegt, vorhandener Entwurf in der Ausgabe).
+- **Senden ist nicht erreichbar:** Es gibt nur `draft`; die Schreibwege sind `createCheckedDraft` → `drafts` und
+  `updateCheckedDraft` → `drafts/<id>` (`gmailPost` lehnt Versand-Pfade ab). `test/access-mail.test.mjs` probiert
+  Unterbefehle, Optionen und Pfad-Tricks durch und hält fest, dass nur `drafts.create` und `drafts.update` erreicht
+  werden. Entwürfe sind Kommunikationsinhalte: Senden macht ein
   Mensch in Gmail.
 - `--body-file` und `--attach` nur aus den `downloadDirs` (aufgelöster Pfad), damit kein Schlüssel und keine Repo-Datei
   in einen Entwurf gerät; Anhänge höchstens 10, zusammen 15 MB. Bei 5xx oder Abbruch kein zweiter Versuch.
-- **Exit-Vertrag (S360 „Exit 2 nur vor dem einzigen schreibenden Aufruf“):** 0 = Entwurf angelegt; **2 = Aufruf
+- **Exit-Vertrag (S360 „Exit 2 nur vor dem einzigen schreibenden Aufruf“):** 0 = Entwurf angelegt bzw. ersetzt
+  (Ersetzen: Gegenprobe bestanden); **3 = im
+  Verlauf liegt schon ein Entwurf, sicher nichts angelegt** (ab v1.14.0); **2 = Aufruf
   falsch, sicher nichts angelegt**: jeder Aufruffehler (Argumente, Pflichtfelder, Adressen, Mail-ID, „Ausgangsmail ohne
-  Absender“ nach dem Lesen der Ausgangsmail) fällt, bevor `drafts.create` läuft; 1 = alles andere. Fehler nach dem
+  Absender“ nach dem Lesen der Ausgangsmail) fällt, bevor `drafts.create` bzw. `drafts.update` läuft; 1 = alles andere. Fehler nach dem
   Aufruf sind immer Exit 1: bei 5xx, Abbruch oder Antwort ohne Entwurfs-ID mit „NICHT wiederholen“ (der Entwurf kann
-  angelegt sein), bei 4xx ohne (Google hat abgelehnt). Exit 1 heißt nie „sicher nichts angelegt“; Abnehmer werten
-  es als „evtl. angelegt“. Eine neue Prüfung gehört vor `createCheckedDraft`; dahinter wirft sie nie `usage`, auch
+  angelegt sein), bei 4xx ohne (Google hat abgelehnt); beim Ersetzen auch, wenn die Gegenprobe nicht besteht. Exit 1 heißt nie „sicher nichts angelegt“; Abnehmer werten
+  es als „evtl. angelegt“. Eine neue Prüfung gehört vor `createCheckedDraft` bzw. `updateCheckedDraft`; dahinter wirft sie nie `usage`, auch
   nicht in einem Helfer. `test/access-mail.test.mjs` (Tests „S360: …“) hält das am Verhalten und an der Reihenfolge
   im Code fest; eine `usage`-Prüfung in einem Helfer, der nach dem Aufruf läuft, sieht der Strukturtest nicht.
 
@@ -441,6 +490,8 @@ mail-guard accept  --mailbox <adresse> --fingerprint "<abdruck>" [--state-dir <o
   `allowedScopes` (gemessen an der Token-Antwort, sonst per tokeninfo); neu `grantedScopesOf`, `assertScopesWithin`.
 - `op-vault`: das Präfix der zweiten Schreibweise ist Parameter (`schreibweisen(name, { prefix })`,
   `tresorSuche({ vaultGet, prefix })`); ohne Präfix gibt es nur die konfigurierte Schreibweise.
+- neu (v1.14.0) ein Entwurf je Verlauf: `access-mail draft --replace`, Exit 3, `updateCheckedDraft`, `resolveDraftId`;
+  Sperre je Verlauf (`thread-lock.js`); die Ausgabe nennt zusätzlich `nachrichtId` (Sascha 22.12.2026, Thema 139).
 - gehärtet (v1.11.0) `access-mail draft` / `draftMail` (S245 „Mail-Adressprüfung härten“): ein Anzeigename, der nur
   die Adresse selbst enthält (`'x@y' <x@y>`, `"Florian (florian@x)" <florian@x>`, auch `"x@y" <x@y>`), wird auf die
   nackte Adresse reduziert statt abgelehnt; ebenso ein Name mit Encoded-Word (`=?…?=`, Mailprogramme zeigen ihn

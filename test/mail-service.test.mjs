@@ -10,7 +10,8 @@ import http from 'node:http';
 import path from 'node:path';
 import { google, DOM, SA_KEY, COMPOSE, READONLY } from './helpers/google-mail-fake.mjs';
 import { tmpDir } from './helpers/tmpdir.mjs';
-import { configureGmailGuard, createCheckedDraft, getMessage, listMessageIds, GmailReadError } from '../src/gmail.js';
+import { configureGmailGuard, createCheckedDraft, deleteCheckedDraft, draftExists, getMessage, gmailGet, listMessageIds, updateCheckedDraft, GmailBlockedError, GmailReadError } from '../src/gmail.js';
+import { run as mailGuard } from '../src/mail-guard-cli.js';
 import { getDelegatedToken } from '../src/google-auth.js';
 import { MAIL_SERVICE_TOKEN, mailServiceFetch } from '../src/mail-service/client.js';
 import { createMailService, validateServiceConfig } from '../src/mail-service/server.js';
@@ -24,7 +25,7 @@ const MAILS = {
 };
 
 let nr = 0;
-async function start(t, { mails = MAILS, limits } = {}) {
+async function start(t, { mails = MAILS, limits, statePath = null } = {}) {
   const dir = tmpDir('mail-service-', t);
   const sock = path.join(dir, 'sessions.sock');
   const g = google({ mails });
@@ -32,9 +33,11 @@ async function start(t, { mails = MAILS, limits } = {}) {
   // je Test ein eigener Schlüssel: der Token-Cache in google-auth.js gilt je Schlüssel, die Attrappe kennt nur ihre Tokens
   const key = { ...SA_KEY, client_email: `mail-test-${++nr}@p.iam.gserviceaccount.com` };
   const config = validateServiceConfig({ domains: [DOM], blockedLabel: 'agent-no-read', requireLabel: true, blockSecurityContent: true, ...(limits ? { draftDeletes: limits } : {}) });
+  const tokenRufe = [];
   const svc = createMailService({
     config,
-    getToken: (mailbox, scope) => getDelegatedToken({ key, sub: mailbox, scopes: [scope], fetchImpl: g, viaMailService: false }),
+    statePath,
+    getToken: (mailbox, scope) => tokenRufe.push(scope) && getDelegatedToken({ key, sub: mailbox, scopes: [scope], fetchImpl: g, viaMailService: false }),
     fetchImpl: g,
     deleteImpl: g,
     audit: (e) => audit.push(e),
@@ -45,7 +48,7 @@ async function start(t, { mails = MAILS, limits } = {}) {
   const alt = process.env.ACCESS_MAIL_SERVICE;
   process.env.ACCESS_MAIL_SERVICE = sock;
   t.after(() => { if (alt === undefined) delete process.env.ACCESS_MAIL_SERVICE; else process.env.ACCESS_MAIL_SERVICE = alt; });
-  return { sock, g, audit };
+  return { sock, g, audit, tokenRufe };
 }
 
 /** Rohe Anfrage an den Socket, an der Client-Hülle vorbei (wie ein fehlerhaftes oder böswilliges Programm). */
@@ -210,4 +213,58 @@ test('Konfiguration des Dienstes: Pflichtfelder, keine unbekannten Felder', () =
   assert.equal(c.draftDeletes.perMinute, 5);
   assert.equal(c.requireLabel, true);
   assert.equal(c.blockSecurityContent, true);
+});
+
+// --- Codex S560 B1–B5: je behobener Blocker ein Test, gegen 42ef602 rot ---------------------------------------------
+
+test('B1: Entwurf ersetzen und geprüft löschen gehen über den Dienst (Label-Liste mit Lese-Token)', async (t) => {
+  const { g } = await start(t);
+  const r = await createCheckedDraft({ token: MAIL_SERVICE_TOKEN, expectedMailbox: BOX, to: 'kunde@example.com', subject: 'Antwort', text: 'Hallo' });
+  const raw1 = (await gmailGet({ token: MAIL_SERVICE_TOKEN, mailbox: BOX, path: `messages/${r.messageId}`, params: { format: 'raw' } })).raw;
+  const u = await updateCheckedDraft({ token: MAIL_SERVICE_TOKEN, expectedMailbox: BOX, messageId: r.messageId, previousRaw: raw1, to: 'kunde@example.com', subject: 'Antwort', text: 'Hallo neu', standaloneThreadId: r.threadId });
+  assert.equal(u.draftId, r.draftId);
+  const raw2 = (await gmailGet({ token: MAIL_SERVICE_TOKEN, mailbox: BOX, path: `messages/${u.messageId}`, params: { format: 'raw' } })).raw;
+  const d = await deleteCheckedDraft({ token: MAIL_SERVICE_TOKEN, expectedMailbox: BOX, draftId: u.draftId, messageId: u.messageId, threadId: u.threadId, previousRaw: raw2 });
+  assert.equal(d.draftId, r.draftId);
+  assert.equal(gmailAufrufe(g).filter((c) => c.method === 'DELETE').length, 1);
+});
+
+test('B2: „gibt es nicht“ und „gesperrt“ kommen beim Aufrufer an wie ohne Dienst', async (t) => {
+  await start(t);
+  assert.equal(await draftExists({ token: MAIL_SERVICE_TOKEN, mailbox: BOX, draftId: 'gibtsnicht' }), false);
+  await assert.rejects(getMessage({ token: MAIL_SERVICE_TOKEN, mailbox: BOX, id: 's1', format: 'metadata' }), (e) => e instanceof GmailBlockedError && e.blocked === true);
+});
+
+test('B3: abgelehnte Parameter holen keinen Token', async (t) => {
+  const { sock, tokenRufe } = await start(t);
+  for (const p of ['drafts/d1?format=full', 'drafts?q=x', 'drafts?maxResults=9999', 'messages?q=(offen', 'messages?q=a&q=b']) {
+    const r = await roh(sock, 'GET', U(BOX, p));
+    assert.equal(r.status, 400, p);
+  }
+  assert.deepEqual(tokenRufe, []);
+});
+
+test('B4: höchstens 50 Löschungen je Tag, und der Zähler übersteht einen Neustart', async (t) => {
+  assert.throws(() => validateServiceConfig({ domains: [DOM], blockedLabel: 'agent-no-read', draftDeletes: { perDay: 51 } }), /perDay/);
+  const dir = tmpDir('mail-service-zaehler-', t);
+  const statePath = path.join(dir, 'draft-deletes.json');
+  const mails = { ...MAILS };
+  for (let i = 1; i <= 3; i++) mails[`e${i}`] = { labels: ['DRAFT'], headers: { To: 'x@example.com', Subject: `E${i}` }, raw: 'eA', draftId: `d${i}` };
+  const limits = { perMinute: 2, perDay: 2 };
+  const a = await start(t, { mails, limits, statePath });
+  assert.equal((await roh(a.sock, 'DELETE', U(BOX, 'drafts/d1'))).status, 204);
+  assert.equal((await roh(a.sock, 'DELETE', U(BOX, 'drafts/d2'))).status, 204);
+  const b = await start(t, { mails, limits, statePath });   // neuer Dienst, gleicher Zähler
+  assert.equal((await roh(b.sock, 'DELETE', U(BOX, 'drafts/d3'))).status, 429);
+  assert.equal(gmailAufrufe(b.g).filter((c) => c.method === 'DELETE').length, 0);
+});
+
+test('B5: mail-guard bricht mit ACCESS_MAIL_SERVICE klar ab, ohne Anfrage', async (t) => {
+  const dir = tmpDir('mail-service-guard-', t);
+  let rief = 0; let fehler = '';
+  const code = await mailGuard(['check', '--key', '/nirgends/sa.json', '--label', 'agent-no-read', '--mailbox', BOX, '--state-dir', dir],
+    { fetchImpl: async () => { rief++; return { ok: false, status: 401, json: async () => ({}) }; }, env: { ACCESS_MAIL_SERVICE: path.join(dir, 'x.sock') }, log: () => {}, err: (m) => { fehler += m; } });
+  assert.equal(code, 1);
+  assert.match(fehler, /Mail-Entwurfsdienst/);
+  assert.equal(rief, 0);
 });

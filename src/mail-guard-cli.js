@@ -22,6 +22,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { configDir, getDelegatedToken } from './google-auth.js';
+import { mailServiceSocket } from './mail-service/client.js';
 import { configureGmailGuard, GMAIL_READONLY } from './gmail.js';
 import { formatNotification, proposeFromFindings, scanMailbox } from './mail-guard.js';
 import { loadConfig, resolveMailbox } from './read/accounts.js';
@@ -124,6 +125,13 @@ export async function run(argv, deps = {}) {
     return 0;
   }
 
+  // S560 (Codex B5): Der Mail-Wächter liest Filter, Weiterleitungen und Delegierungen und prüft Sicherheitsmails ohne
+  // Sperr-Label; das kann der Mail-Entwurfsdienst bewusst nicht. Mit ACCESS_MAIL_SERVICE klar abbrechen, bevor eine
+  // Anfrage entsteht; er läuft nur dort, wo der Schlüssel liegt (Unraid mail-draft-service/README.md).
+  if (!deps.getToken && mailServiceSocket(env)) {
+    err('mail-guard: läuft nicht über den Mail-Entwurfsdienst (liest Einstellungen); ohne ACCESS_MAIL_SERVICE dort starten, wo der Schlüssel liegt');
+    return 1;
+  }
   let cfg; let days; let learnDays;
   try {
     cfg = setup(opt, { env, readFile });

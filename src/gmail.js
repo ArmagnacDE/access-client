@@ -545,26 +545,37 @@ export async function deleteCheckedDraft({ token, expectedMailbox, draftId, mess
 // Hülle selbst braucht (Liste nur als IDs, ein Entwurf als raw zur Prüfung vor dem Ersetzen oder minimal), und ein
 // einzelnes Löschen. Der Dienst prüft vorher Postfach, Pfad und Grenzen; diese Funktionen setzen `fields` selbst.
 const DRAFT_GET_FIELDS = Object.freeze({ raw: 'id,message(id,threadId,labelIds,raw)', minimal: 'id' });
-/** GET drafts (nur IDs, maxResults und pageToken) oder drafts/<id> (format raw oder minimal); sonst GmailReadError 400. */
-export async function serviceDraftsGet({ token, mailbox, draftId = null, params = {}, fetchImpl = fetch }) {
+/**
+ * Parameter für GET drafts bzw. drafts/<id> prüfen, ohne Netz (der Dienst ruft das vor dem Token-Abruf, Codex S560 B3).
+ * @returns {{ path: string, params: object }} was an Gmail geht; `fields` setzt immer diese Funktion. Sonst GmailReadError 400.
+ */
+export function checkServiceDraftsGet({ draftId = null, params = {} }) {
   const bad = (t) => new GmailReadError(`Gmail-Entwürfe: ${t}`, { status: 400, code: GMAIL_PARAM_NOT_ALLOWED });
   if (draftId == null) {
     const extra = Object.keys(params).filter((k) => !['maxResults', 'pageToken', 'fields'].includes(k));
     if (extra.length) throw bad(`Parameter ${extra.join(', ').slice(0, 60)} nicht erlaubt`);
     const max = params.maxResults == null ? 100 : Number(params.maxResults);
     if (!Number.isInteger(max) || max < 1 || max > 500) throw bad('maxResults 1–500');
-    if (params.pageToken != null && !PAGE_TOKEN_RE.test(String(params.pageToken))) throw bad('pageToken ungültig');
-    return rawGet({ token, mailbox, path: 'drafts', params: { maxResults: max, pageToken: params.pageToken, fields: DRAFT_LIST_FIELDS }, fetchImpl });
+    if (params.pageToken != null && (typeof params.pageToken !== 'string' || !PAGE_TOKEN_RE.test(params.pageToken))) throw bad('pageToken ungültig');
+    return { path: 'drafts', params: { maxResults: max, pageToken: params.pageToken, fields: DRAFT_LIST_FIELDS } };
   }
   if (!DRAFT_ID_RE.test(String(draftId))) throw bad('Entwurfs-ID ungültig');
   const extra = Object.keys(params).filter((k) => !['format', 'fields'].includes(k));
   if (extra.length) throw bad(`Parameter ${extra.join(', ').slice(0, 60)} nicht erlaubt`);
-  const fields = Object.hasOwn(DRAFT_GET_FIELDS, String(params.format)) ? DRAFT_GET_FIELDS[params.format] : null;
+  const fields = typeof params.format === 'string' && Object.hasOwn(DRAFT_GET_FIELDS, params.format) ? DRAFT_GET_FIELDS[params.format] : null;
   if (!fields) throw bad('format nur raw oder minimal');
-  const j = await rawGet({ token, mailbox, path: `drafts/${draftId}`, params: { format: params.format, fields }, fetchImpl });
+  return { path: `drafts/${draftId}`, params: { format: params.format, fields } };
+}
+/**
+ * GET drafts (nur IDs) oder drafts/<id> (raw oder minimal) für den Dienst. `token` mit gmail.compose für die Entwürfe,
+ * `labelToken` mit einem Lese-Scope für die Label-Liste (gmail.compose darf sie nicht lesen, Codex S560 B1).
+ */
+export async function serviceDraftsGet({ token, labelToken = token, mailbox, draftId = null, params = {}, fetchImpl = fetch }) {
+  const q = checkServiceDraftsGet({ draftId, params });
+  const j = await rawGet({ token, mailbox, path: q.path, params: q.params, fetchImpl });
   // Ein Entwurf mit Sperr-Label ist kein Entwurf mehr im Sinne der Hülle: nicht herausgeben
-  if (guard && Array.isArray(j?.message?.labelIds)) {
-    const st = await labelState({ token, mailbox, fetchImpl, timeoutMs: 20_000 });
+  if (draftId != null && guard && Array.isArray(j?.message?.labelIds) && j.message.labelIds.length) {
+    const st = await labelState({ token: labelToken, mailbox, fetchImpl, timeoutMs: 20_000 });
     if (j.message.labelIds.some((l) => st.ids.includes(l))) throw new GmailBlockedError('Gmail: Entwurf trägt das Sperr-Label; nichts gelesen');
   }
   return j;
@@ -912,7 +923,11 @@ async function rawGet({ token, mailbox, path, params = {}, fetchImpl = fetch, ti
   if (!res.ok) {
     const msg = String(json?.error?.message ?? res.status).slice(0, 200);
     const scope = res.status === 403 && /insufficient|scope|permission/i.test(msg);
-    throw new GmailReadError(`Gmail API ${res.status}: ${msg}`, { status: res.status, scope, notFound: isNotFound(json, res.status) });
+    // Mail-Entwurfsdienst (S560): Merkmale, die der Dienst geprüft hat, kommen in error.mailService mit (Codex S560 B2)
+    const ms = isServiceToken(token) && json?.error?.mailService && typeof json.error.mailService === 'object' ? json.error.mailService : null;
+    if (ms?.blocked === true) throw new GmailBlockedError(`Gmail: ${msg}`);
+    const code = ms && [GMAIL_PATH_NOT_ALLOWED, GMAIL_PARAM_NOT_ALLOWED, GMAIL_HISTORY_INVALID].includes(ms.code) ? ms.code : null;
+    throw new GmailReadError(`Gmail API ${res.status}: ${msg}`, { status: res.status, scope: scope || ms?.scope === true, code, notFound: isNotFound(json, res.status) });
   }
   if (bodyError || !json || typeof json !== 'object' || Array.isArray(json)) {
     throw new GmailReadError(`Gmail-Antwort unvollständig (${bodyError ?? 'kein Objekt'})`, { status: res.status });

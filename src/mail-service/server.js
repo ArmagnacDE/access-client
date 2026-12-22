@@ -14,8 +14,10 @@
 // Jede Anfrage steht im Protokoll (eine JSON-Zeile): Zeit, Socket, Aufrufer laut X-Caller (nicht geprüft), Methode,
 // Weg, Postfach, Status, Dauer. Kein Inhalt, kein Suchtext, keine Empfänger.
 
+import fs from 'node:fs';
+import path from 'node:path';
 import { URL } from 'node:url';
-import { GmailReadError, assertNoSend, gmailGet, gmailPost, serviceDraftDelete, serviceDraftsGet, GMAIL_COMPOSE, GMAIL_READONLY, GmailSendBlockedError } from '../gmail.js';
+import { GmailBlockedError, GmailReadError, assertBalancedQuery, assertNoSend, checkServiceDraftsGet, gmailGet, gmailPost, serviceDraftDelete, serviceDraftsGet, GMAIL_COMPOSE, GMAIL_READONLY, GmailSendBlockedError } from '../gmail.js';
 
 const LABEL_RE = /^[a-z0-9-]{3,40}$/;
 const DOMAIN_RE = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/;
@@ -47,7 +49,7 @@ export function validateServiceConfig(c) {
   const perMinute = dd.perMinute ?? 5;
   const perDay = dd.perDay ?? 50;
   if (!Number.isInteger(perMinute) || perMinute < 1 || perMinute > 5) throw f('draftDeletes.perMinute 1–5 (Sascha 22.12., Telegram 437: höchstens 5 je Aufruf)');
-  if (!Number.isInteger(perDay) || perDay < perMinute || perDay > 200) throw f('draftDeletes.perDay perMinute–200');
+  if (!Number.isInteger(perDay) || perDay < perMinute || perDay > 50) throw f('draftDeletes.perDay perMinute–50');
   return Object.freeze({
     domains: Object.freeze(domains), blockedLabel: c.blockedLabel,
     requireLabel: c.requireLabel ?? true, blockSecurityContent: c.blockSecurityContent ?? true,
@@ -80,9 +82,10 @@ function paramsOf(sp) {
 
 function readBody(req) {
   return new Promise((ok, fehler) => {
-    const teile = []; let n = 0;
-    req.on('data', (c) => { n += c.length; if (n > BODY_MAX) { fehler(new Absage(413, 'Rumpf zu groß')); req.destroy(); } else teile.push(c); });
-    req.on('end', () => ok(Buffer.concat(teile).toString('utf8')));
+    const teile = []; let n = 0; let zuGross = false;
+    // Zu groß: weiterlesen und verwerfen statt die Verbindung zu kappen, damit die 413 beim Aufrufer ankommt (Codex S560 H3)
+    req.on('data', (c) => { n += c.length; if (n > BODY_MAX) zuGross = true; else teile.push(c); });
+    req.on('end', () => (zuGross ? fehler(new Absage(413, 'Rumpf zu groß; nichts angelegt')) : ok(Buffer.concat(teile).toString('utf8'))));
     req.on('error', fehler);
   });
 }
@@ -102,14 +105,40 @@ function draftBody(text, draftId) {
   return { ...(draftId ? { id: draftId } : {}), message: { raw: m.raw, ...(m.threadId ? { threadId: m.threadId } : {}) } };
 }
 
-/** Gleitende Grenze je Socket: höchstens perMinute in 60 s und perDay in 24 h. */
-function deleteLimiter({ perMinute, perDay }, now) {
+/**
+ * Gleitende Grenze je Socket: höchstens perMinute in 60 s und perDay in 24 h. Mit statePath übersteht der Stand einen
+ * Neustart (Codex S560 B4): eine JSON-Datei { <socket>: [Zeitpunkte] }, vor jedem Löschen geschrieben (tmp + rename).
+ * Ist sie unlesbar, wird nichts gelöscht (fail-closed).
+ */
+function deleteLimiter({ perMinute, perDay }, now, statePath = null) {
   const je = new Map();
+  let geladen = !statePath;
+  const laden = () => {
+    if (geladen) return;
+    let roh = null;
+    try { roh = fs.readFileSync(statePath, 'utf8'); } catch (e) { if (e?.code !== 'ENOENT') throw new Absage(503, 'Zähler für Löschungen nicht lesbar; nichts gelöscht'); }
+    if (roh != null) {
+      let j;
+      try { j = JSON.parse(roh); } catch { throw new Absage(503, 'Zähler für Löschungen kaputt; nichts gelöscht'); }
+      for (const [k, v] of Object.entries(j ?? {})) if (Array.isArray(v)) je.set(k, v.filter((x) => Number.isFinite(x)));
+    }
+    geladen = true;
+  };
+  const sichern = () => {
+    if (!statePath) return;
+    const tmp = `${statePath}.${process.pid}.tmp`;
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(je)), { mode: 0o600 });
+      fs.renameSync(tmp, statePath);
+    } catch { throw new Absage(503, 'Zähler für Löschungen nicht schreibbar; nichts gelöscht'); }
+  };
   return (socket) => {
+    laden();
     const t = now();
     const liste = (je.get(socket) ?? []).filter((x) => t - x < 86_400_000);
     if (liste.filter((x) => t - x < 60_000).length >= perMinute || liste.length >= perDay) { je.set(socket, liste); return false; }
     liste.push(t); je.set(socket, liste);
+    sichern();
     return true;
   };
 }
@@ -119,17 +148,32 @@ const send = (res, status, body) => {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(text) });
   res.end(text);
 };
-const fehlerRumpf = (status, message) => ({ error: { code: status, message: `Mail-Entwurfsdienst: ${String(message).slice(0, 300)}` } });
+/**
+ * Fehler in Gmails Form ({ error: { code, message } }), dazu was der Dienst geprüft hat (Codex S560 B2): notFound als
+ * Gmails eigenes NOT_FOUND (nur wenn Gmail es so gemeldet hat), blocked, code und scope in error.mailService.
+ */
+const fehlerRumpf = (status, message, e = null) => ({
+  error: {
+    code: status, message: `Mail-Entwurfsdienst: ${String(message).slice(0, 300)}`,
+    ...(e?.notFound === true && status === 404 ? { status: 'NOT_FOUND', errors: [{ domain: 'global', reason: 'notFound' }] } : {}),
+    mailService: {
+      ...(e instanceof GmailBlockedError || e?.blocked === true ? { blocked: true } : {}),
+      ...(typeof e?.code === 'string' && /^GMAIL_[A-Z_]+$/.test(e.code) ? { code: e.code } : {}),
+      ...(e?.scope === true ? { scope: true } : {}),
+    },
+  },
+});
 
 /**
  * @param {{ config: ReturnType<typeof validateServiceConfig>, getToken: (mailbox: string, scope: string) => Promise<string>,
  *   fetchImpl?: typeof fetch, deleteImpl?: Function, audit?: (e: object) => void, now?: () => number }} o
  * @returns {{ handle: (req, res, ctx: { socket: string }) => Promise<void> }}
  */
-export function createMailService({ config, getToken, fetchImpl = fetch, deleteImpl, audit = (e) => process.stdout.write(`${JSON.stringify(e)}\n`), now = Date.now }) {
+export function createMailService({ config, getToken, fetchImpl = fetch, deleteImpl, audit = (e) => process.stdout.write(`${JSON.stringify(e)}\n`), now = Date.now, statePath = null }) {
   if (!config?.domains) throw new Error('createMailService: config fehlt (validateServiceConfig)');
   if (typeof getToken !== 'function') throw new Error('createMailService: getToken fehlt');
-  const darfLoeschen = deleteLimiter(config.draftDeletes, now);
+  if (statePath != null && !path.isAbsolute(statePath)) throw new Error('createMailService: statePath muss absolut sein');
+  const darfLoeschen = deleteLimiter(config.draftDeletes, now, statePath);
 
   async function route(req, ctx) {
     const method = String(req.method ?? '').toUpperCase();
@@ -147,6 +191,10 @@ export function createMailService({ config, getToken, fetchImpl = fetch, deleteI
     const params = paramsOf(u.searchParams);
 
     if (method === 'GET' && READ_ROUTE.test(rest)) {
+      if (rest === 'messages') {                                // vor dem Token (Codex S560 B3)
+        if (Array.isArray(params.q)) throw new Absage(400, 'q nur einmal');
+        try { assertBalancedQuery(params.q); } catch (e) { throw new Absage(400, e.message); }
+      }
       const token = await getToken(info.mailbox, GMAIL_READONLY);
       return { status: 200, body: await gmailGet({ token, mailbox: info.mailbox, path: rest, params, fetchImpl }) };
     }
@@ -154,8 +202,11 @@ export function createMailService({ config, getToken, fetchImpl = fetch, deleteI
     if (!d) throw new Absage(403, `${method} ${info.route} gibt es hier nicht (nur Lesen und Entwürfe)`);
     const draftId = d[2] ?? null;
     if (method === 'GET') {
+      checkServiceDraftsGet({ draftId, params });               // vor dem Token (Codex S560 B3)
       const token = await getToken(info.mailbox, GMAIL_COMPOSE);
-      return { status: 200, body: await serviceDraftsGet({ token, mailbox: info.mailbox, draftId, params, fetchImpl }) };
+      // die Label-Liste braucht einen Lese-Scope (Codex S560 B1); nur geholt, wenn der Entwurf Labels trägt
+      const labelToken = draftId == null ? token : await getToken(info.mailbox, GMAIL_READONLY);
+      return { status: 200, body: await serviceDraftsGet({ token, labelToken, mailbox: info.mailbox, draftId, params, fetchImpl }) };
     }
     if (Object.keys(params).length) throw new Absage(400, 'Entwürfe schreiben ohne Abfrageparameter');
     if ((method === 'POST' && !draftId) || (method === 'PUT' && draftId)) {
@@ -186,16 +237,17 @@ export function createMailService({ config, getToken, fetchImpl = fetch, deleteI
       if (e instanceof Absage) status = e.status;
       else if (e instanceof GmailReadError && e.status) status = e.status >= 400 && e.status < 600 ? e.status : 502;
       else status = e instanceof GmailReadError ? 502 : 500;
-      send(res, status, fehlerRumpf(status, e instanceof Absage || e instanceof GmailReadError ? e.message : 'interner Fehler'));
+      if (!res.headersSent) send(res, status, fehlerRumpf(status, e instanceof Absage || e instanceof GmailReadError ? e.message : 'interner Fehler', e));
+      else res.destroy();
     } finally {
       // Rest eines nicht gelesenen Rumpfs verwerfen, damit die Verbindung sauber endet
       req.resume?.();
-      audit({
+      try { audit({
         time: new Date(t0).toISOString(), socket: c.socket,
         caller: String(req.headers?.['x-caller'] ?? '').replace(CALLER_RE, '').slice(0, 60) || null,
         method: String(req.method ?? '').slice(0, 10), route: c.info?.route?.slice(0, 120) ?? null, mailbox: c.info?.mailbox ?? null,
         status, ms: now() - t0,
-      });
+      }); } catch { /* Protokoll nicht schreibbar: Antwort ist schon raus, Dienst läuft weiter (Codex S560 H2) */ }
     }
   }
   return { handle };

@@ -82,11 +82,15 @@ export async function startMailService({ env = process.env, fetchImpl = fetch, e
     config,
     getToken: (mailbox, scope) => getDelegatedToken({ key, sub: mailbox, scopes: [scope], allowedScopes: [scope], fetchImpl, viaMailService: false }),
     fetchImpl,
+    // Zähler der Löschungen übersteht Neustarts (StateDirectory= der Unit, Codex S560 B4)
+    statePath: env.STATE_DIRECTORY ? path.join(env.STATE_DIRECTORY.split(':')[0], 'draft-deletes.json') : null,
     ...(audit ? { audit } : {}),
   });
   const servers = [];
   for (const s of sockets) {
-    const server = http.createServer({ requestTimeout: 120_000, headersTimeout: 20_000 }, (req, res) => { svc.handle(req, res, { socket: s.name }); });
+    const server = http.createServer({ requestTimeout: 120_000, headersTimeout: 20_000 }, (req, res) => {
+      svc.handle(req, res, { socket: s.name }).catch(() => { if (!res.headersSent) { res.writeHead(500); res.end(); } else res.destroy(); });
+    });
     await new Promise((ok, fehler) => { server.once('error', fehler); server.listen(s.listen, ok); });
     if (s.path) fs.chmodSync(s.path, 0o660);
     servers.push(server);

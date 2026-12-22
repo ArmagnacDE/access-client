@@ -385,7 +385,7 @@ access-mail draft --from <postfach> --reply-to <mail-id> (--body … | --body-fi
   `--to` und `--subject` sind Pflicht (sonst Exit 2 vor jedem Netzzugriff), zitiert wird nichts, der Betreff darf sich
   ändern. Den Verlauf liest der Befehl aus dem alten Entwurf. Liegt darin irgendeine andere Nachricht (empfangen, gesendet,
   ein zweiter Entwurf, auch im Papierkorb), ist nichts geändert (Exit 1), und die Meldung nennt ihre IDs: Für eine Antwort
-  gehört `--reply-to` dazu. Alle übrigen Prüfungen, die Sperre, die Sicherung und die Gegenprobe gelten wie oben.
+  gehört `--reply-to` dazu. Ebenso, wenn der Entwurf Antwort-Kopfzeilen trägt (Ausgangsmail gelöscht). Alle übrigen Prüfungen, die Sperre, die Sicherung und die Gegenprobe gelten wie oben.
   **Verlauf:** Ob Gmail den Verlauf eines alleinstehenden Entwurfs beim Ersetzen behält, vor allem mit neuem Betreff, ist
   nicht belegt. Nennt die Antwort dieselbe Entwurfs-ID, aber einen anderen Verlauf, läuft die Gegenprobe dort, und
   zusätzlich darf die alte Nachricht nicht mehr als Entwurf daliegen (`gegenprobe.alterEntwurfWeg`); `verlauf` in der

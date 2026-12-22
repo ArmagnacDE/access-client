@@ -177,6 +177,10 @@ async function checkReplace({ readToken, mailbox, threadId, verlauf, id, allein,
   if (!verlauf.entwuerfe.some((e) => e.nachrichtId === id)) throw new AccessReadError(`replace: Nachricht ${id} ist kein Entwurf; nichts geändert. Entwürfe im Verlauf: ${vorhanden}`);
   if (allein) assertAlone(verlauf.messages, id);
   const voll = await readDraftMessage({ token: readToken, mailbox, id, threadId, format: 'full', fetchImpl });
+  // Ausgangsmail endgültig gelöscht: Der Entwurf liegt allein, ist aber eine Antwort und verlöre den Bezug beim Kunden.
+  if (allein && (headerOf(voll, 'In-Reply-To') || headerOf(voll, 'References'))) {
+    throw new AccessReadError(`replace: Entwurf ${id} ist eine Antwort, deren Ausgangsmail nicht mehr im Verlauf liegt; nichts geändert. Bitte in Gmail bearbeiten`);
+  }
   const anhaenge = attachmentNames(voll);
   if (anhaenge.length && !attachments.length) {
     throw new AccessReadError(`replace: Der alte Entwurf hat Anhänge, die beim Ersetzen verloren gingen; nichts geändert. Mit --attach neu angeben: ${anhaenge.map((n) => n.slice(0, 80)).join(', ')}`);

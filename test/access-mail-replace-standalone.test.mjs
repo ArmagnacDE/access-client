@@ -102,6 +102,20 @@ test('Vorgabe 2: liegt im Verlauf noch irgendeine Nachricht, bleibt alles unver�
   }
 });
 
+test('trägt der alleinstehende Entwurf Antwort-Kopfzeilen (Ausgangsmail gelöscht), bleibt er unverändert', async (t) => {
+  for (const name of ['In-Reply-To', 'References', 'in-reply-to']) {
+    const { env, dir } = setup(t);
+    const alt = entwurf();
+    const f = google({ keepThread: true, mails: { alt1: { ...alt, headers: { ...alt.headers, [name]: '<o@kunde.example>' } } } });
+    const r = await call(runMail, ERSETZEN, { fetchImpl: f, env });
+    assert.equal(r.code, 1, name);
+    assert.match(r.err.split('\n')[0], /ist eine Antwort.*nichts geändert.*in Gmail bearbeiten/, name);
+    assert.doesNotMatch(r.err, /kunde\.example/, name);
+    assert.equal(draftCalls(f).length, 0, name);
+    assert.deepEqual(sicherungen(dir), [], name);
+  }
+});
+
 test('Vorgabe 2: der Verlauf wird über den Wächter gelesen: Sicherheitsmail → gesperrt, kein PUT', async (t) => {
   for (const mails of [{ alt1: entwurf({ labels: ['DRAFT', 'Label_S'] }) }, { alt1: entwurf(), code2: mail({ labels: ['INBOX', 'Label_S'] }) }]) {
     const f = google({ mails });

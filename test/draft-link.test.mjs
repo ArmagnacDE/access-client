@@ -56,6 +56,17 @@ test('S544: ohne draft-links.json bleibt der Gmail-Link; Bibliothek ohne draftLi
   assert.equal((await draftMail({ ...o, mailbox: `hello@${DOM}`, fetchImpl: f })).link, gmailLink(`hello@${DOM}`));
   const mit = await draftMail({ ...o, mailbox: `hello@${DOM}`, draftLinks: { [`hello@${DOM}`]: APP }, fetchImpl: f });
   assert.equal(mit.link, APP + mit.verlauf);
+  // Review S544: nach dem Anlegen wirft nichts mehr, der Entwurf liegt da schon
+  const leer = await draftMail({ ...o, mailbox: `hello@${DOM}`, draftLinks: null, fetchImpl: f });
+  assert.equal(leer.link, gmailLink(`hello@${DOM}`));
+});
+
+test('S544: Host in draft-links.json darf groß geschrieben sein', async (t) => {
+  const { env, dir } = setup(t);
+  schreibe(dir, { [`hello@${DOM}`]: 'https://App.Example.org/drafts/' });
+  const r = await call(runMail, neu('hello'), { fetchImpl: google(), env });
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.json.link, `https://App.Example.org/drafts/${r.json.verlauf}`);
 });
 
 test('S544: nennt Gmail keinen Verlauf, zeigt der Link den Ordner statt ins Leere', async (t) => {

@@ -13,7 +13,7 @@ import { MESSAGE_ID_RE } from './existing-draft.js';
 
 const BOX = /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/;
 // Ohne Zugangsdaten, Abfrage und Anker; das Ende trennt die Verlauf-ID ab
-const START = /^https:\/\/[a-z0-9.-]+(?::\d{1,5})?\/(?:[A-Za-z0-9._~/-]*[/-])?$/;
+const START = /^https:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?\/(?:[A-Za-z0-9._~/-]*[/-])?$/;
 
 /** draft-links.json lesen → { <postfach klein>: <Anfang> }; fehlt sie: {}. Kaputt: Fehler, nennt nie Dateiinhalte. */
 export function loadDraftLinks({ env = process.env, readFile = readFileSync } = {}) {
@@ -37,6 +37,6 @@ export function loadDraftLinks({ env = process.env, readFile = readFileSync } = 
 /** Link für die Ausgabe: genau dieser Entwurf, sonst der Ordner in Gmail (Postfach nicht eingetragen, kein Verlauf bekannt). */
 export function draftLink({ mailbox, threadId, draftLinks = {} }) {
   const box = String(mailbox).toLowerCase();
-  if (Object.hasOwn(draftLinks, box) && MESSAGE_ID_RE.test(String(threadId ?? ''))) return `${draftLinks[box]}${threadId}`;
+  if (Object.hasOwn(draftLinks ?? {}, box) && MESSAGE_ID_RE.test(String(threadId ?? ''))) return `${draftLinks[box]}${threadId}`;
   return `https://mail.google.com/mail/?authuser=${encodeURIComponent(mailbox)}#drafts`;
 }

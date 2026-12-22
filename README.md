@@ -409,15 +409,15 @@ access-mail draft --from <postfach> --reply-to <mail-id> (--body … | --body-fi
   Fassung. Der Befehl kennt dafür Exit 3; wer jeden Exit ≠ 0 als „evtl. angelegt“ wertet, sollte ihn
   eigens behandeln (nichts angelegt, vorhandener Entwurf in der Ausgabe).
 - **`draft-delete` (ab v1.15.0, Sascha 22.12.2026):** löscht ausdrücklich genannte Entwürfe **eines** Postfachs, höchstens
-  5 je Aufruf, keiner doppelt. Der ganze Befehl darf höchstens 512 Zeichen lang sein, weil die Rückfrage davor
-  (Claude-Code-Guard, company-docs #348) nicht mehr zeigt; der Probelauf gibt einen längeren nicht aus, `--delete` nimmt
-  ihn nicht an (Exit 2, weniger Entwürfe je Aufruf). Andere Rückfragen können früher kürzen: Wer freigibt, muss alle
-  Entwürfe sehen. Gmail löscht sofort und endgültig, ohne Papierkorb; echte Läufe nur mit Freigabe des Inhabers.
+  5 je Aufruf, keiner doppelt. Gesendete und empfangene Nachrichten lehnt er ab. Gmail löscht sofort und endgültig, ohne
+  Papierkorb. Eine Rückfrage braucht es dafür nicht (Sascha 22.12.2026): Der Guard lässt genau die Form von `loeschbefehl`
+  durch (company-docs #348), bei jeder anderen fragt er. Weil eine Rückfrage nur 512 Zeichen zeigt, darf der ganze Befehl
+  nicht länger sein (sonst Exit 2, weniger Entwürfe je Aufruf); fünf Entwürfe unserer Postfächer passen hinein.
   - **Probelauf** (ohne `--delete`): schreibt nichts, zeigt je Entwurf Empfänger, Betreff (beides aus
     demselben Rohinhalt wie der Abdruck) und `geaendert` (Gmails `internalDate` dieser Fassung) und gibt als
     Letztes `loeschbefehl` aus, nur wenn alle Entwürfe die Prüfung bestehen und er höchstens 512 Zeichen hat.
   - **`--delete`** gilt nur genau in der Form von `loeschbefehl`: volle Adresse, jeder Entwurf ausgeschrieben, nichts aus
-    Datei, stdin oder Umgebung, kein „alle“. So zeigt eine Rückfrage, die nur den Befehl kennt, was gelöscht wird.
+    Datei, stdin oder Umgebung, kein „alle“. So steht im Befehl selbst, was gelöscht wird.
   - **Stand** `<Entwurfs-ID>@<Nachrichten-ID>.<Abdruck>`: Der Abdruck sind die ersten 12 Hex-Zeichen des SHA-256 über den
     ganzen Entwurf. Die Nachrichten-ID allein reicht nicht: Das API-Schema sichert nicht zu, dass sie immer wechselt.
   - **Ablauf:** Erst alle prüfen und alle sichern (`~/.local/state/access-mail/draft-backup/`, wie bei `--replace`). Ist einer

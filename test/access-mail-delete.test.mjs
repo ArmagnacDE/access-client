@@ -100,6 +100,45 @@ test('zwei Entwürfe im selben Verlauf in einem Aufruf: beide weg, Gegenprobe je
   assert.deepEqual(r.json.gegenprobe, { ok: true, verlaeufe: [{ verlauf: 't-1', ok: true, entwuerfeWeg: true, uebrigeVorher: 1, uebrigeNachher: 1 }] });
 });
 
+test('nur Entwürfe: eine ausdrücklich genannte gesendete oder empfangene Nachricht wird abgelehnt, auch neben echten Entwürfen', async (t) => {
+  const labels = { empfangen: ['INBOX'], 'gelesen, archiviert': [], gesendet: ['SENT'], 'an uns selbst': ['SENT', 'INBOX'], Papierkorb: ['TRASH'], Spam: ['SPAM'] };
+  for (const [name, l] of Object.entries(labels)) {
+    // Die Nachricht liegt im Verlauf des echten Entwurfs r-1; genannt wird sie mit richtigem Abdruck und dessen Entwurfs-ID oder einer eigenen
+    const mails = () => drei({ echt: kunde({ labels: l, raw: b64(mime('Echte Mail')) }) });
+    for (const id of ['r-1', 'r-7', 'echt']) {
+      const d = `${id}@echt.${hash(mime('Echte Mail'))}`;
+      for (const argv of [loeschen(d), loeschen(2, d, 3)]) {
+        const { env, dir } = setup(t);
+        const f = google({ mails: mails() });
+        const vorher = Object.keys(f.mails).sort();
+        const r = await call(runMail, argv, { fetchImpl: f, env });
+        assert.equal(r.code, 4, `${name} ${id}: ${r.err}`);
+        assert.match(r.json.entwuerfe.find((e) => e.nachrichtId === 'echt').grund, /kein Entwurf/, `${name} ${id}`);
+        assert.equal(draftCalls(f).length, 0, `${name} ${id}`);
+        assert.deepEqual(Object.keys(f.mails).sort(), vorher, `${name} ${id}: alles noch da`);
+        assert.deepEqual(sicherungen(dir), [], `${name} ${id}`);
+      }
+    }
+    const { env } = setup(t);
+    const f = google({ mails: mails() });
+    const r = await call(runMail, ['draft-delete', '--from', 'hello', '--message', 'echt'], { fetchImpl: f, env });
+    assert.equal(r.code, 4, `Probelauf ${name}`);
+    assert.match(r.json.entwuerfe[0].grund, /kein Entwurf/, `Probelauf ${name}`);
+    assert.equal(r.json.loeschbefehl, undefined, `Probelauf ${name}`);
+  }
+});
+
+test('nur die genannten Entwürfe verschwinden: danach fehlt im Postfach genau das Genannte, einzig Aufruf ist DELETE auf deren Entwurfs-ID', async (t) => {
+  const { env } = setup(t);
+  const f = google({ mails: drei({ gesendet1: kunde({ labels: ['SENT'] }), alt4: entwurf(4, { thread: 't-1' }), alt5: entwurf(5), alt6: entwurf(6) }) });
+  const vorher = Object.keys(f.mails).filter((k) => f.mails[k]);
+  const r = await call(runMail, loeschen(1, 3, 5), { fetchImpl: f, env });
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(geloescht(f), ['DELETE drafts/r-1', 'DELETE drafts/r-3', 'DELETE drafts/r-5']);
+  const da = Object.keys(f.mails).filter((k) => f.mails[k]);
+  assert.deepEqual(vorher.filter((k) => !da.includes(k)), ['alt1', 'alt3', 'alt5']);
+});
+
 test('geändert, verschwunden, gesendet, nicht lesbar seit dem Probelauf: Exit 4, KEINER gelöscht, nichts gesichert', async (t) => {
   const faelle = {
     'Text geändert, gleiche Nachrichten-ID': [{ alt2: entwurf(2, { raw: b64(mime('Neuer Text')) }) }, /seit dem Probelauf geändert/],
@@ -450,7 +489,7 @@ test('Löschbefehl über 512 Zeichen: weder ausgegeben noch angenommen (Exit 2, 
     }
     for (const r of [probelauf, echt]) {
       assert.equal(r.code, 2, r.err.split('\n')[0]);
-      assert.match(r.err.split('\n')[0], /513 Zeichen.*nur 512; nichts gelöscht\. Weniger Entwürfe je Aufruf/);
+      assert.match(r.err.split('\n')[0], /513 Zeichen.*erlaubt sind 512; nichts gelöscht\. Weniger Entwürfe je Aufruf/);
       assert.doesNotMatch(r.out, /--delete/);
     }
     assert.equal(f.log.length, 0, 'mit --delete kein Netzzugriff');

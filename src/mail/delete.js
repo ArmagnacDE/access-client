@@ -19,8 +19,9 @@ import { lockThread } from './thread-lock.js';
 /** Höchstens so viele Entwürfe je Aufruf; lange Adressen und IDs senken das über COMMAND_MAX weiter. */
 export const DELETE_MAX = 5;
 /**
- * Höchstlänge des ganzen Löschbefehls. Die Rückfrage vor dem Löschen (Guard, company-docs #348) zeigt von den Argumenten
- * nur die ersten 512 Zeichen; was dahinter stünde, gäbe ein Mensch ungesehen frei. Gezählt wird samt „access-mail “.
+ * Höchstlänge des ganzen Löschbefehls, gezählt samt „access-mail “. Die feste Form läuft ohne Rückfrage (Sascha 22.12.2026,
+ * company-docs #348). Wo trotzdem eine kommt, zeigt sie nur die ersten 512 Zeichen; was dahinter stünde, gäbe ein Mensch
+ * ungesehen frei. Fünf Entwürfe unserer Postfächer passen hinein.
  */
 export const COMMAND_MAX = 512;
 export const WEG = 'gelöscht';

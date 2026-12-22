@@ -147,7 +147,9 @@ test('Senden ist nicht erreichbar: kein Unterbefehl, keine Option, keine Anfrage
     abc123def: { labels: ['INBOX'], headers: { From: 'k@k.example', Subject: 'S', 'Message-ID': '<o@k.example>' } },
     mit1: { labels: ['INBOX'], headers: { From: 'k@k.example', Subject: 'S', 'Message-ID': '<p@k.example>' }, thread: 't-1' },
     alt1: { labels: ['DRAFT'], headers: { To: 'k@k.example', Subject: 'Re: S' }, thread: 't-1', draftId: 'r-1', raw: 'YWx0' },
+    weg1: { labels: ['DRAFT'], headers: { To: 'k@k.example', Subject: 'Re: S' }, thread: 't-2', draftId: 'r-2', raw: 'YWx0' },
   } });
+  const STAND = createHash('sha256').update('alt').digest('hex').slice(0, 12); // raw „YWx0“
   const versuche = [
     ['send', '--from', 'hello', '--to', 'a@b.example', '--subject', 's', '--body', 'b'],
     ['draft', '--send', '--from', 'hello', '--to', 'a@b.example', '--subject', 's', '--body', 'b'],
@@ -164,23 +166,27 @@ test('Senden ist nicht erreichbar: kein Unterbefehl, keine Option, keine Anfrage
     ['draft', '--from', 'hello', '--reply-to', 'abc123def', '--replace', 'send', '--body', 'b'],
     ['draft', '--from', 'hello', '--reply-to', 'abc123def', '--replace', '../drafts/send', '--body', 'b'],
     ['draft', '--from', 'hello', '--reply-to', 'mit1', '--replace', 'alt1', '--body', 'b'],
+    ['draft-delete', '--from', 'hello', '--message', 'send'],
+    ['draft-delete', '--from', 'hello', '--message', 'weg1', '--send'],
+    ['draft-delete', '--from', 'hello', '--message', 'weg1', '--delete'],
+    ...['send@weg1', 'r-2/../send@weg1', 'r-2@send', 'r-2@abc123def', 'r-2@weg1'].map((d) => ['draft-delete', '--from', `hello@${DOM}`, '--draft', `${d}.${STAND}`, '--delete']),
   ];
   for (const v of versuche) await call(runMail, v, { fetchImpl: f, env });
   for (const c of f.log) {
     assert.ok(!/\/send\b|sendas|%2fsend/i.test(c.url), `Versand-URL erreicht: ${c.method} ${c.url}`);
     if (c.host === 'gmail.googleapis.com' && c.method !== 'GET') {
-      assert.ok(['POST', 'PUT'].includes(c.method), `${c.method} ${c.url}`);
-      assert.match(c.path, c.method === 'POST' ? /^\/gmail\/v1\/users\/[^/]+@example\.org\/drafts$/ : /^\/gmail\/v1\/users\/[^/]+@example\.org\/drafts\/r-1$/, 'nur drafts.create und drafts.update');
+      const ziel = { POST: 'drafts', PUT: 'drafts/r-1', DELETE: 'drafts/r-2' }[c.method];
+      assert.equal(c.path, `/gmail/v1/users/hello@${DOM}/${ziel}`, 'nur drafts.create, drafts.update und drafts.delete');
     }
   }
-  assert.deepEqual(draftCalls(f).map((c) => c.method), ['POST', 'POST', 'PUT'], 'nur die drei gültigen Aufrufe');
+  assert.deepEqual(draftCalls(f).map((c) => c.method), ['POST', 'POST', 'PUT', 'DELETE'], 'nur die vier gültigen Aufrufe');
   assert.doesNotMatch(MAIL_USAGE, /\bsend\b/i);
 });
 
-test('access-mail schreibt im Code nur über createCheckedDraft und updateCheckedDraft (kein gmailPost, kein PUT/DELETE, kein Senden)', () => {
+test('access-mail schreibt im Code nur über createCheckedDraft, updateCheckedDraft und deleteCheckedDraft (kein gmailPost, kein PUT/DELETE, kein Senden)', () => {
   const ROOT = path.resolve(import.meta.dirname, '..');
   // Was src/mail aus gmail.js holt, steht hier als feste Liste: Jede weitere (schreibende) Funktion fällt auf
-  const GMAIL_ERLAUBT = ['configureGmailGuard', 'createCheckedDraft', 'updateCheckedDraft', 'emailOf', 'GMAIL_COMPOSE', 'GMAIL_READONLY', 'gmailGet', 'headerOf', 'messageText', 'msgIdList'];
+  const GMAIL_ERLAUBT = ['configureGmailGuard', 'createCheckedDraft', 'updateCheckedDraft', 'deleteCheckedDraft', 'checkedDraftId', 'draftExists', 'emailOf', 'GMAIL_COMPOSE', 'GMAIL_READONLY', 'gmailGet', 'headerOf', 'messageText', 'msgIdList'];
   const dateien = [...fs.readdirSync(path.join(ROOT, 'src/mail')).map((f) => `src/mail/${f}`), 'bin/access-mail.mjs'];
   for (const d of dateien) {
     const src = fs.readFileSync(path.join(ROOT, d), 'utf8');
@@ -451,6 +457,8 @@ test('S360: jeder Exit 2 von access-mail draft endet, bevor drafts.create aufger
     'Ausgangsmail ohne Absender': ['draft', '--from', 'hello', '--reply-to', 'ohneabs1', '--body', 'b'],
     'Ausgangsmail mit kaputtem Absender': ['draft', '--from', 'hello', '--reply-to', 'kaputt22', '--body', 'b'],
     'eigene Mail ohne To': ['draft', '--from', 'hello', '--reply-to', 'eigen333', '--body', 'b'],
+    '--delete bei draft': ['draft', ...neu, '--body', 'b', '--delete'],
+    '--message bei draft': ['draft', ...neu, '--body', 'b', '--message', 'alt1'],
     '--replace ohne --reply-to': ['draft', ...neu, '--replace', 'alt1', '--body', 'b'],
     '--replace mit Liste': ['draft', '--from', 'hello', '--reply-to', 'abc123def', '--replace', 'alt1,alt2', '--body', 'b'],
     '--replace leer': ['draft', '--from', 'hello', '--reply-to', 'abc123def', '--replace=', '--body', 'b'],

@@ -22,16 +22,16 @@ const claimsOf = (assertion) => JSON.parse(Buffer.from(String(assertion).split('
 
 /**
  * Google-Attrappe: Token-Endpunkt (Dienstkonto, JWT), Gmail profile/labels/messages/threads/drafts. Echte Postfächer:
- * boxes. mails: { <id>: { labels, headers, body?, thread?, raw?, draftId? } }; ohne `thread` liegt jede Mail in ihrem
+ * boxes. mails: { <id>: { labels, headers, body?, thread?, raw?, draftId?, internalDate? } }; ohne `thread` liegt jede Mail in ihrem
  * eigenen Verlauf `t-<id>`. Mit `draftId` steht sie in der Entwurfsliste; PUT drafts/<id> ersetzt sie und vergibt wie
- * Gmail eine neue Nachrichten-ID. POST drafts merkt sich nichts.
+ * Gmail eine neue Nachrichten-ID, DELETE drafts/<id> entfernt sie. POST drafts merkt sich nichts.
  */
 export function google({ boxes = [`sascha@${DOM}`, `hello@${DOM}`, `mail@${DOM}`, `warehouse@${DOM}`], mails = {} } = {}) {
   const log = [];
   const verlaufOf = (id) => mails[id].thread ?? `t-${id}`;
   const nachricht = (id, format) => {
     const x = mails[id];
-    const kopf = { id, threadId: verlaufOf(id), labelIds: x.labels };
+    const kopf = { id, threadId: verlaufOf(id), labelIds: x.labels, ...(x.internalDate ? { internalDate: x.internalDate } : {}) };
     if (format === 'raw') return { ...kopf, raw: x.raw };
     const voll = format === 'full';
     return { ...kopf, payload: { ...(voll ? x.body ?? {} : {}), headers: [...Object.entries(x.headers).map(([name, value]) => ({ name, value })), ...(voll ? x.body?.headers ?? [] : [])] } };
@@ -75,6 +75,12 @@ export function google({ boxes = [`sascha@${DOM}`, `hello@${DOM}`, `mail@${DOM}`
       if (!who.scope.includes('gmail.compose')) return ok({ error: { message: 'insufficient scopes' } }, 403);
       return ok({ id: 'r-123', message: { id: 'm-new', threadId: JSON.parse(init.body).message.threadId ?? 't-new' } });
     }
+    const weg = method === 'DELETE' && Object.keys(mails).find((id) => mails[id].draftId && p === `drafts/${mails[id].draftId}`);
+    if (weg) {
+      if (!who.scope.includes('gmail.compose')) return ok({ error: { message: 'insufficient scopes' } }, 403);
+      delete mails[weg];
+      return { ok: true, status: 204, json: async () => { throw new SyntaxError('leer'); } };
+    }
     const alt = method === 'PUT' && Object.keys(mails).find((id) => mails[id].draftId && p === `drafts/${mails[id].draftId}`);
     if (alt) {
       if (!who.scope.includes('gmail.compose')) return ok({ error: { message: 'insufficient scopes' } }, 403);
@@ -104,7 +110,7 @@ export function setup(t, konfig = KONFIG) {
 export async function call(run, argv, deps) {
   let out = ''; let err = '';
   const code = await run(argv, { probeDelaysMs: [0], ...deps, stdout: { write: (s) => { out += s; } }, stderr: { write: (s) => { err += s; } } });
-  return { code, out, err, json: (code === 0 || code === 3) && out.startsWith('{') ? JSON.parse(out) : null };
+  return { code, out, err, json: code !== 2 && out.startsWith('{') ? JSON.parse(out) : null };
 }
 export const draftCalls = (f) => f.log.filter((c) => c.method !== 'GET' && c.host === 'gmail.googleapis.com');
 export const rawOf = (c) => Buffer.from(JSON.parse(c.body).message.raw, 'base64url').toString('utf8');

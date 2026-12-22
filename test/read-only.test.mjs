@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const DATEIEN = [...readdirSync(join(ROOT, 'src/read')).map((f) => `src/read/${f}`), 'bin/access-read.mjs'];
-const SCHREIBEND = ['createDraft', 'createCheckedDraft', 'updateCheckedDraft', 'gmailPost', 'readPortalCodeMails'];
+const SCHREIBEND = ['createDraft', 'createCheckedDraft', 'updateCheckedDraft', 'deleteCheckedDraft', 'gmailPost', 'readPortalCodeMails'];
 
 test('Scan sieht die Dateien des Lese-Befehls', () => {
   for (const f of ['src/read/cli.js', 'src/read/accounts.js', 'src/read/google-read.js', 'bin/access-read.mjs']) assert.ok(DATEIEN.includes(f), f);

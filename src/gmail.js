@@ -109,6 +109,21 @@ export async function gmailPost({ token, mailbox = 'me', path, body, method = 'P
   });
 }
 
+// Löschen: einziger Weg, bewusst neben gmailPost und nicht exportiert. Der Pfad entsteht hier aus der Entwurfs-ID, eine
+// Methode oder ein Pfad ist nicht übergebbar; Mails, Verläufe, Papierkorb und Sammel-Löschen sind damit unerreichbar.
+// drafts.delete löscht sofort und endgültig (kein Papierkorb) und braucht nur gmail.compose.
+const DRAFT_ID_RE = /^[A-Za-z0-9_-]{1,200}$/;
+function gmailDeleteDraft({ token, mailbox, draftId, fetchImpl, timeoutMs = 30_000 }) {
+  if (!token) throw new Error('Gmail: kein Zugangstoken');
+  if (typeof draftId !== 'string' || !DRAFT_ID_RE.test(draftId)) throw new Error('Gmail: Entwurfs-ID ungültig');
+  const path = `drafts/${draftId}`;
+  assertNoSend(path);
+  assertNoSend(mailbox);
+  return fetchImpl(`${GMAIL_USERS}${encodeURIComponent(mailbox)}/${path}`, {
+    method: 'DELETE', headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(timeoutMs),
+  });
+}
+
 // RFC 2047 encode a header value only if it contains non-ASCII.
 function encodeHeader(value) {
   // eslint-disable-next-line no-control-regex
@@ -246,22 +261,32 @@ export async function createDraft(to, subject, htmlBody, cc, { token, fetchImpl 
   return json.id; // draft id
 }
 
+/** Volle Adresse des erwarteten Postfachs (klein), sonst Fehler. */
+function wantedMailbox(expectedMailbox) {
+  const want = String(expectedMailbox ?? '').trim().toLowerCase();
+  if (!/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/.test(want)) throw new Error('Gmail-Entwurf: expectedMailbox (volle Adresse des Postfachs) fehlt');
+  return want;
+}
+/** Gehört der Token zu genau diesem Postfach? Sonst Fehler. */
+async function assertProfile({ token, want, fetchImpl, nichts }) {
+  const profil = await getProfile({ token, mailbox: want, fetchImpl });
+  const ist = String(profil?.emailAddress ?? '').toLowerCase();
+  if (ist !== want) throw new Error(`Gmail-Entwurf: Token gehört zu ${ist || 'unbekannt'}, erwartet ${want}; ${nichts}`);
+}
+
 /**
  * Gemeinsame Prüfung vor dem Anlegen und Ersetzen: Pflichtfelder, keine Zeilenumbrüche in Kopfzeilen, Token gehört zu
  * genau diesem Postfach. `nichts` = Ende der Meldung („nichts angelegt“ / „nichts geändert“). Schreibt nichts.
  * @returns {Promise<{ want: string, message: { raw: string, threadId?: string } }>}
  */
 async function checkedDraftMessage({ token, expectedMailbox, to, subject, html, text, attachments = [], cc, reply = null, fetchImpl, nichts }) {
-  const want = String(expectedMailbox ?? '').trim().toLowerCase();
-  if (!/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/.test(want)) throw new Error('Gmail-Entwurf: expectedMailbox (volle Adresse des Postfachs) fehlt');
+  const want = wantedMailbox(expectedMailbox);
   if (!to || !subject || (typeof html === 'string') === (typeof text === 'string')) throw new Error('Gmail-Entwurf: to, subject und genau eins von html oder text sind Pflicht');
   // Kein Zeilenumbruch in Kopfzeilen: sonst entstünden fremde Kopfzeilen im Entwurf (z. B. ein Bcc aus dem Betreff).
   for (const [feld, wert] of [['to', to], ['subject', subject], ...normalizeCc(cc).map((c) => ['cc', c])]) {
     if (/[\r\n]/.test(String(wert))) throw new Error(`Gmail-Entwurf: Zeilenumbruch in ${feld}; ${nichts}`);
   }
-  const profil = await getProfile({ token, mailbox: want, fetchImpl });
-  const ist = String(profil?.emailAddress ?? '').toLowerCase();
-  if (ist !== want) throw new Error(`Gmail-Entwurf: Token gehört zu ${ist || 'unbekannt'}, erwartet ${want}; ${nichts}`);
+  await assertProfile({ token, want, fetchImpl, nichts });
   // Ohne Text und Anhänge bleibt die MIME wie bisher (buildMime), damit bestehende Aufrufer gleiche Entwürfe bekommen.
   const raw = toRaw(typeof text === 'string' || attachments.length
     ? buildDraftMime({ to, cc, subject, html: typeof html === 'string' ? html : null, text: typeof text === 'string' ? text : null, attachments, reply })
@@ -357,6 +382,39 @@ export async function updateCheckedDraft({ messageId, fetchImpl = fetch, ...o })
   if (!res.ok) throw Object.assign(new Error(`Gmail-Entwurf: API ${res.status}: ${String(json?.error?.message ?? '').slice(0, 200)}; nichts geändert`), { nichtsGeschrieben: true });
   if (json?.id !== draftId) throw new Error('Gmail-Entwurf: Antwort ohne passende Entwurfs-ID; Entwurf evtl. ersetzt, im Postfach prüfen, NICHT wiederholen');
   return { draftId, messageId: json.message?.id ?? null, threadId: json.message?.threadId ?? null, mailbox: want };
+}
+
+/**
+ * Genau einen Entwurf endgültig löschen (drafts.delete, kein Papierkorb). `messageId` ist die Nachrichten-ID der
+ * Fassung, die gelöscht werden soll, `threadId` ihr Verlauf; die Entwurfs-ID wird unmittelbar vorher aufgelöst, eine
+ * inzwischen bearbeitete Fassung bleibt also stehen. Kein zweiter Versuch; vorher sichern muss der Aufrufer. Ist sicher
+ * nichts gelöscht (Fehler vor dem Aufruf oder Absage 4xx), trägt der Fehler `nichtsGeschrieben: true`.
+ * @returns {Promise<{ draftId: string, mailbox: string }>}
+ */
+export async function deleteCheckedDraft({ token, expectedMailbox, messageId, threadId, fetchImpl = fetch }) {
+  let want; let draftId;
+  try {
+    want = wantedMailbox(expectedMailbox);
+    if (typeof messageId !== 'string') throw new Error('Gmail-Entwurf: Nachrichten-ID ungültig');
+    await assertProfile({ token, want, fetchImpl, nichts: 'nichts gelöscht' });
+    draftId = await resolveDraftId({ token, mailbox: want, messageId, threadId, fetchImpl });
+    assertNoSend(`drafts/${draftId}`);
+  } catch (e) {
+    if (!/nichts gelöscht$/.test(e.message)) e.message = `${e.message}; nichts gelöscht`;
+    throw Object.assign(e, { nichtsGeschrieben: true });
+  }
+  let res;
+  try {
+    res = await gmailDeleteDraft({ token, mailbox: want, draftId, fetchImpl });
+  } catch (e) {
+    throw new Error(`Gmail-Entwurf: Verbindung abgebrochen (${e?.cause?.code ?? e?.name ?? 'Fehler'}); Entwurf evtl. gelöscht, im Postfach prüfen, NICHT wiederholen`);
+  }
+  if (res.status >= 500) throw new Error(`Gmail-Entwurf: API ${res.status}; Entwurf evtl. gelöscht, im Postfach prüfen, NICHT wiederholen`);
+  if (!res.ok) {
+    const json = await res.json().catch(() => ({}));
+    throw Object.assign(new Error(`Gmail-Entwurf: API ${res.status}: ${String(json?.error?.message ?? '').slice(0, 200)}; nichts gelöscht`), { nichtsGeschrieben: true });
+  }
+  return { draftId, mailbox: want };
 }
 
 // ---------------------------------------------------------------------------------------------

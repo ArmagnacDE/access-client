@@ -8,6 +8,7 @@
 // und nur, wenn alle aktuellen Sicherheitsfilter mit demselben Label im Postfach stehen (nie alten Schutz entfernen,
 // bevor der neue steht). Vor jedem DELETE meldet onBackup den ganzen Filter (Kriterium, Aktion), damit restoreFilters
 // ihn wieder anlegen kann. Schreibend nur: DELETE settings/filters/<id> und (restore) POST settings/filters.
+import { isServiceToken } from './mail-service/client.js';
 import { assertNoSend } from './gmail.js';
 import { SECURITY_FILTERS } from './gmail-setup.js';
 import { SECURITY_SUBJECTS } from './security-mail.js';
@@ -22,6 +23,8 @@ const FRUEHERE_PHRASEN = ['two-step']; // bis v1.5.0, S137 entfernt (traf „Two
 const BEKANNT = new Set([...SECURITY_SUBJECTS, ...FRUEHERE_PHRASEN]);
 
 async function call({ token, mailbox, path, method = 'GET', body, fetchImpl }) {
+  // S560: Filter und Einstellungen gibt es über den Mail-Entwurfsdienst nicht; klar abbrechen statt 401 von Google
+  if (isServiceToken(token)) throw new Error('Filter-Aufräumen: läuft nicht über den Mail-Entwurfsdienst (Filter und Einstellungen); ohne ACCESS_MAIL_SERVICE dort starten, wo der Schlüssel liegt');
   if (!MAILBOX.test(String(mailbox))) throw new Error(`Filter-Aufräumen: Postfach ${String(mailbox).slice(0, 60)} ungültig`);
   assertNoSend(path); assertNoSend(mailbox);
   const m = /^settings\/filters\/(.+)$/.exec(path);

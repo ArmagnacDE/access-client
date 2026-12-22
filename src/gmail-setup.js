@@ -12,6 +12,7 @@
 // Gmail-Filter aus der API wirken nur auf NEUE Mails; vorhandene Sicherheitsmails bekommen das Label nicht (dafür
 // bräuchte es gmail.modify). Das sagt die Ausgabe des Skripts.
 
+import { isServiceToken } from './mail-service/client.js';
 import { assertNoSend, labelKey } from './gmail.js';
 import { SENDER_QUERY, SUBJECT_QUERIES } from './security-mail.js';
 
@@ -37,6 +38,8 @@ const NUR_LESEN = new Set(['settings/forwardingAddresses', 'settings/autoForward
 const MAILBOX = /^[a-z0-9._%+-]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/;
 
 async function call({ token, mailbox, path, method = 'GET', body, fetchImpl }) {
+  // S560: Filter und Einstellungen gibt es über den Mail-Entwurfsdienst nicht; klar abbrechen statt 401 von Google
+  if (isServiceToken(token)) throw new Error('Gmail-Einrichtung: läuft nicht über den Mail-Entwurfsdienst (Filter und Einstellungen); ohne ACCESS_MAIL_SERVICE dort starten, wo der Schlüssel liegt');
   if (!MAILBOX.test(String(mailbox))) throw new Error(`Gmail-Einrichtung: Postfach ${String(mailbox).slice(0, 60)} ungültig`);
   assertNoSend(path); assertNoSend(mailbox);
   const lesend = method === 'GET' && NUR_LESEN.has(path);

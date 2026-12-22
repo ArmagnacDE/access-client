@@ -22,6 +22,7 @@
 // ab. Caches hängen am Fingerabdruck (SHA-256 über Konto und privaten Schlüssel), nie am Schlüssel selbst; keine
 // Meldung zitiert den Inhalt.
 
+import { MAIL_SERVICE_TOKEN, serviceCoversScopes } from './mail-service/client.js';
 import { readFileSync } from 'node:fs';
 import { createSign, createHash, createPrivateKey } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -311,8 +312,12 @@ const delegiert = new Map();   // `${quelle}|${sub}|${scopes}` → { accessToken
  *  allowedScopes (optional): Liste der Scopes, die das Token höchstens haben darf; gemessen wird, was Google meldet
  *  (Token-Antwort, sonst tokeninfo). Ohne Angabe keine Prüfung (wie bisher).
  *  retryDelaysMs: Pausen zwischen den Versuchen bei vorübergehenden Fehlern (Standard TOKEN_RETRY_DELAYS_MS).
- *  @param {{ datei?: string, key?: object|string|Buffer, sub: string, scopes: string[], allowedScopes?: string[]|null, fetchImpl?: typeof fetch, retryDelaysMs?: number[] }} p */
-export async function getDelegatedToken({ datei, key, sub, scopes, allowedScopes = null, fetchImpl = fetch, retryDelaysMs = TOKEN_RETRY_DELAYS_MS }) {
+ *  Mit ACCESS_MAIL_SERVICE (S560) gibt es für reine Gmail-Scopes nur den Platzhalter MAIL_SERVICE_TOKEN (src/mail-service/client.js).
+ *  @param {{ datei?: string, key?: object|string|Buffer, sub: string, scopes: string[], allowedScopes?: string[]|null, fetchImpl?: typeof fetch, retryDelaysMs?: number[], viaMailService?: boolean }} p */
+export async function getDelegatedToken({ datei, key, sub, scopes, allowedScopes = null, fetchImpl = fetch, retryDelaysMs = TOKEN_RETRY_DELAYS_MS, viaMailService = true }) {
+  // Mail-Entwurfsdienst (S560): Gmail nur über den Dienst, der Schlüssel wird hier gar nicht erst gelesen
+  // viaMailService: false nur im Dienst selbst (src/mail-service/), der den echten Token braucht.
+  if (viaMailService !== false && serviceCoversScopes(scopes)) return MAIL_SERVICE_TOKEN;
   const q = schluesselQuelle({ datei, key }, 'getDelegatedToken');
   // Ohne key wörtlich die bisherige Meldung (Codex S40 A3).
   if (!q || !sub || !scopes?.length) throw new Error(`getDelegatedToken: ${key != null ? 'key' : 'datei'}, sub und scopes sind Pflicht`);

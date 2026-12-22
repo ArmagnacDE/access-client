@@ -23,6 +23,7 @@ Abweichungen stehen unter „Änderungen gegenüber der Herkunft“.
 | `access-client/gmail-setup` | Sperr-Label und Filter je Postfach anlegen, nur Fehlendes, nie löschen (ab v1.3.0) |
 | `access-client/mail-guard` | Mail-Wächter: Filter, Weiterleitungen und Delegierungen gegen den gesicherten Stand, Gesendete mit unbekanntem Client, 2FA-Mails ohne Sperr-Label; nur lesend, dazu der Befehl `mail-guard` (ab v1.4.0) |
 | `access-client/mail` | `draftMail`: ein Mail-Entwurf über das delegierte Dienstkonto, auch als Antwort in einen Verlauf, ab v1.14.0 mit `replace` anstelle eines vorhandenen Entwurfs (ab v1.14.1 auch einer neuen Mail ohne Ausgangsmail); der Kern von `access-mail draft` (ab v1.3.0). `access-client/mail` exportiert kein Löschen; das gibt es als Befehl (`draft-delete`) und einzeln als `deleteCheckedDraft` in `access-client/gmail` (ab v1.15.0, ohne Sicherung) |
+| `access-client/mail-service` | Client des Mail-Entwurfsdienstes (ab v1.17.0, S560): `MAIL_SERVICE_TOKEN`, `mailServiceSocket`, `mailServiceFetch`; der Dienst selbst ist der Befehl `mail-draft-service` |
 | `access-client/read/google` | nur lesende Drive- und Sheets-Aufrufe mit übergebenem Token (nur GET auf feste Pfade), dieselben, die `access-read` nutzt; für Werkzeuge, die ihr Token selbst holen, z. B. OpenClaw-Lesewerkzeuge (ab v1.2.0) |
 
 Im Repo liegen keine Zugangsdaten. Google-Credentials erwartet das Paket unter `~/.config/gsheets/` (ersetzbar mit
@@ -529,6 +530,53 @@ mail-guard accept  --mailbox <adresse> --fingerprint "<abdruck>" [--state-dir <o
   mit Sicherheits-Betreff); Signaturen und Anzeigenamen überwacht er nicht.
 - Exit: 0 ok · 1 Meldung nicht zugestellt oder Aufruf falsch (Zustand bleibt) · 3 ein Postfach nicht (vollständig) geprüft.
 
+## Mail-Entwurfsdienst: `mail-draft-service` (ab v1.17.0)
+
+S560 („Mail-Entwurfsdienst ohne Senden“, Board F754 b, Sascha 22.12.2026): Den Schlüssel des Mail-Dienstkontos hält nur
+noch ein Dienst unter eigenem Linux-Nutzer; Aufrufer sprechen ihn über einen lokalen Unix-Socket an. Er kann lesen (mit
+der Sperre für Sicherheitsmails, im Dienst geprüft) und Entwürfe anlegen, ersetzen und löschen. Senden, Einfügen,
+Importieren, Label-Änderungen an Mails, Papierkorb, Filter, Weiterleitungen, Absender-Adressen, Delegierungen,
+Einstellungen, watch, Batch und Upload gibt es dort nicht, auch nicht auf wörtliche Anfrage.
+
+- **Aufrufer:** `ACCESS_MAIL_SERVICE=<absoluter Pfad des Sockets>` setzen, sonst nichts. Dann gibt `getDelegatedToken`
+  für reine Gmail-Scopes den Platzhalter `MAIL_SERVICE_TOKEN` zurück, **ohne den Schlüssel zu lesen**, und `gmailGet`,
+  `gmailPost`, `createCheckedDraft`, `updateCheckedDraft`, `deleteCheckedDraft` usw. schicken jeden Aufruf mit diesem
+  Platzhalter an den Dienst. `access-read mail …`, `access-mail …` und jede Hülle, die
+  `access-client/gmail` mit `getDelegatedToken` nutzt, laufen damit ohne Änderung über den Dienst. Drive, Sheets und
+  Kalender bleiben beim eigenen Schlüssel. Fehlt der Dienst, scheitert der Aufruf (kein Rückfall auf Google direkt).
+  Wer Gmail mit eigenem `fetch` und Token aufruft, bekommt von Google 401 und muss auf die Hülle umgestellt werden.
+  `X-Caller` (Skriptname oder `ACCESS_MAIL_CALLER`) steht im Protokoll, ungeprüft.
+- **Wege im Dienst** (`src/mail-service/server.js`): `GET` profile, labels, history, messages (Suche, der Dienst hängt
+  den Ausschluss selbst an), messages/<id>, messages/<id>/attachments/<id>, threads/<id> durch `gmailGet`; `GET drafts`
+  (nur IDs, `fields` setzt der Dienst), `GET drafts/<id>` (`format` raw oder minimal); `POST drafts`, `PUT drafts/<id>`
+  (Rumpf genau `{ message: { raw, threadId? } }`, bei PUT dazu `id`); `DELETE drafts/<id>` und `PUT drafts/<id>`
+  (Ersetzen überschreibt unwiederbringlich, zählt deshalb mit) zusammen höchstens
+  `draftDeletes.perMinute` (1–5, Standard 5, Sascha 22.12.: höchstens 5 je Aufruf) je Socket und Minute und `perDay`
+  (höchstens und Standard 50) je Tag, darüber 429; mit `StateDirectory=` der Unit übersteht der Zähler einen Neustart
+  (`draft-deletes.json`, unlesbar heißt: nichts gelöscht). Nur Postfächer der konfigurierten Domains, nie `me`. Token je Anfrage mit genau
+  einem Scope (Lesen `gmail.readonly`, Entwürfe `gmail.compose`); der Authorization-Kopf des Aufrufers zählt nicht.
+- **Protokoll:** je Anfrage eine JSON-Zeile auf stdout (journald): Zeit, Socket, Aufrufer, Methode, Weg (IDs als
+  `<id>`), Postfach, Status, Dauer. Kein Inhalt, kein Suchtext, keine Empfänger.
+- **Start** (`src/mail-service/main.js`): Sockets per systemd-Socket-Aktivierung (je Aufrufergruppe eine `.socket`-Unit
+  mit `FileDescriptorName=`, `SocketGroup=`, `SocketMode=0660`); Schlüssel nur aus `$CREDENTIALS_DIRECTORY`
+  (`LoadCredential=`): `sa-key` oder `op-token` plus `MAIL_SERVICE_KEY_OP=<tresor>/<eintrag>` (Dokument, gelesen beim
+  Start). Konfiguration `MAIL_SERVICE_CONFIG` (Standard `/etc/mail-draft-service/config.json`):
+  `{ "domains": [...], "blockedLabel": "agent-no-read", "requireLabel": true, "blockSecurityContent": true,
+  "draftDeletes": { "perMinute": 5, "perDay": 50 } }`. Startet nicht, wenn er selbst `ACCESS_MAIL_SERVICE` sieht.
+  Units und Einrichtung: Repo Unraid, Ordner `mail-draft-service/`.
+- **Fehler** kommen in Gmails Form zurück, dazu was der Dienst geprüft hat (`error.mailService`: `blocked`, `code`,
+  `scope`); der Client macht daraus wieder `GmailBlockedError` bzw. `notFound` wie ohne Dienst.
+- **Nicht über den Dienst:** `mail-guard` (liest Filter, Weiterleitungen und Delegierungen; bricht mit
+  `ACCESS_MAIL_SERVICE` vor jeder Anfrage ab), `createDraft` (Postfach `me`), `gmail-setup` und
+  `scripts/security-label.mjs` (Filter, Labels, Einstellungen) bekommen dort 403; sie laufen nur noch dort, wo der Schlüssel liegt (Einrichtung, Unraid `mail-draft-service/README.md`).
+  `readPortalCodeMails` (Code-Mails trotz Sperre) gibt es über den Dienst nicht.
+- `GET drafts/<id>?format=raw` prüft die Nachricht des Entwurfs vorher wie `messages/<id>` (Label und Merkmale).
+  Lesewege reichen weitere Abfrageparameter an Google durch (nur mit `gmail.readonly`-Token; Fable S560 Hinweis, offen).
+- **Bewusst so gelassen** (Codex S560 H1, H4, H5): Client und Dienst prüfen beide mit dem Wächter (mehr Google-Abrufe
+  je Lesen, dafür kein Weg am Dienst vorbei); der Client wartet beim Schreiben 30 s, Token-Abruf mit Wiederholung im
+  Dienst kann länger dauern (dann meldet der Client „unklar, nicht wiederholen“ wie bei einem Abbruch); der Label-Cache
+  hält je Token einen Eintrag (ein neuer Token je Stunde und Postfach).
+
 ## Änderungen gegenüber der Herkunft
 
 - `gmail`: Sperr-Label und Text der Versand-Sperre kommen über `configureGmailGuard` vom Aufrufer (vorher feste
@@ -536,6 +584,7 @@ mail-guard accept  --mailbox <adresse> --fingerprint "<abdruck>" [--state-dir <o
   `CODE_MAIL_SENDERS` exportiert das Paket nicht mehr (die Hülle des Aufrufers tut es); neu `SEND_BLOCKED_DEFAULT`,
   `gmailGuardConfig()`.
 - `gmail`: `readPortalCodeMails` verlangt `codeMailSenders` als Pflichtparameter.
+- neu (v1.17.0) Mail-Entwurfsdienst `mail-draft-service` und Client `access-client/mail-service` (S560); `getDelegatedToken` mit `ACCESS_MAIL_SERVICE` für Gmail-Scopes nur noch Platzhalter (abschaltbar nur im Dienst: `viaMailService: false`); neu `serviceDraftsGet`, `serviceDraftDelete` in `gmail` (nur für den Dienst).
 - `gmail`: neu `createCheckedDraft` (s. o.; lehnt Zeilenumbrüche in `to`, `subject`, `cc` ab). `createDraft` bleibt
   unverändert.
 - `gmail`: Der Prüfabruf (`format=minimal`) vor jedem Inhaltsabruf läuft immer, auch wenn das Sperr-Label fehlt (ein

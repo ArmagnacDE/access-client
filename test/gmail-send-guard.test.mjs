@@ -232,12 +232,17 @@ test('Hülle schreibt nur Entwürfe: andere Pfade und Methoden werden abgelehnt'
   assert.equal(f.calls.length, 0);
 });
 
-test('DELETE steht in gmail.js genau einmal: in gmailDeleteDraft, das nur deleteCheckedDraft aufruft und das Modul nicht exportiert', async () => {
+// S560 (Mail-Entwurfsdienst ohne Senden): zweiter Aufrufer serviceDraftDelete, nur für den Dienst, der davor Postfach und
+// Grenze (höchstens 5 je Minute) prüft (src/mail-service/server.js).
+test('DELETE steht in gmail.js genau einmal: in gmailDeleteDraft, das nur deleteCheckedDraft und serviceDraftDelete aufrufen und das Modul nicht exportiert', async () => {
   const src = readFileSync(join(ROOT, 'src/gmail.js'), 'utf8');
   assert.equal((src.match(/['"`]DELETE['"`]/g) ?? []).length, 1);
   const vorher = src.slice(0, src.search(/['"`]DELETE['"`]/));
   assert.match(src.slice(vorher.lastIndexOf('function ')), /^function gmailDeleteDraft\(/);
-  assert.equal((src.match(/\bgmailDeleteDraft\(/g) ?? []).length, 2, 'Definition und ein Aufruf');
+  assert.equal((src.match(/\bgmailDeleteDraft\(/g) ?? []).length, 3, 'Definition und zwei Aufrufe');
+  const aufrufer = [...src.matchAll(/\bgmailDeleteDraft\(/g)].slice(1).map((m) => /(?:export )?(?:async )?function (\w+)\([^]*$/.exec(src.slice(0, m.index).slice(src.slice(0, m.index).lastIndexOf('function ') - 13))?.[1]);
+  assert.deepEqual(aufrufer, ['deleteCheckedDraft', 'serviceDraftDelete']);
+  assert.match(readFileSync(join(ROOT, 'src/mail-service/server.js'), 'utf8'), /darfLoeschen\(ctx\.socket\)[^]*serviceDraftDelete\(/, 'Dienst prüft die Grenze vor dem Löschen');
   assert.equal((await import('../src/gmail.js')).gmailDeleteDraft, undefined, 'nicht exportiert');
   assert.doesNotMatch(src, /batchDelete|\/trash\b|messages\.trash/);
 });

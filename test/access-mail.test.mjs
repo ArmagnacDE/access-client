@@ -164,6 +164,7 @@ test('Senden ist nicht erreichbar: kein Unterbefehl, keine Option, keine Anfrage
     ['draft', '--from', 'hello', '--reply-to', 'abc123def', '--replace', 'send', '--body', 'b'],
     ['draft', '--from', 'hello', '--reply-to', 'abc123def', '--replace', '../drafts/send', '--body', 'b'],
     ['draft', '--from', 'hello', '--reply-to', 'mit1', '--replace', 'alt1', '--body', 'b'],
+    ['draft', '--from', 'hello', '--to', 'a@b.example', '--subject', 's', '--replace', '../drafts/send', '--body', 'b'],
   ];
   for (const v of versuche) await call(runMail, v, { fetchImpl: f, env });
   for (const c of f.log) {
@@ -452,7 +453,8 @@ test('S360: jeder Exit 2 von access-mail draft endet, bevor drafts.create aufger
     'Ausgangsmail ohne Absender': ['draft', '--from', 'hello', '--reply-to', 'ohneabs1', '--body', 'b'],
     'Ausgangsmail mit kaputtem Absender': ['draft', '--from', 'hello', '--reply-to', 'kaputt22', '--body', 'b'],
     'eigene Mail ohne To': ['draft', '--from', 'hello', '--reply-to', 'eigen333', '--body', 'b'],
-    '--replace ohne --reply-to': ['draft', ...neu, '--replace', 'alt1', '--body', 'b'],
+    '--replace ohne --reply-to und ohne --subject': ['draft', '--from', 'hello', '--to', 'a@b.example', '--replace', 'alt1', '--body', 'b'],
+    '--replace ohne --reply-to und ohne --to': ['draft', '--from', 'hello', '--subject', 's', '--replace', 'alt1', '--body', 'b'],
     '--replace mit Liste': ['draft', '--from', 'hello', '--reply-to', 'abc123def', '--replace', 'alt1,alt2', '--body', 'b'],
     '--replace leer': ['draft', '--from', 'hello', '--reply-to', 'abc123def', '--replace=', '--body', 'b'],
     '--replace ist die Ausgangsmail': ['draft', '--from', 'hello', '--reply-to', 'abc123def', '--replace', 'abc123def', '--body', 'b'],

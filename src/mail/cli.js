@@ -33,6 +33,7 @@ export const USAGE = `access-mail: Mail-Entwürfe in einem Postfach der Domain a
 
   access-mail draft --from <postfach> --to <adresse>[,<adresse>…] --subject <betreff> (--body <text> | --body-file <datei>)
                     [--cc <adresse>[,…]] [--html] [--attach <datei>]…
+                    [--replace <nachrichten-id des alten Entwurfs>]
   access-mail draft --from <postfach> --reply-to <mail-id> (--body <text> | --body-file <datei>)
                     [--to …] [--cc …] [--subject …] [--html] [--no-quote] [--attach <datei>]…
                     [--replace <nachrichten-id des alten Entwurfs>]
@@ -42,12 +43,14 @@ export const USAGE = `access-mail: Mail-Entwürfe in einem Postfach der Domain a
             Betreff „Re: …“, wenn nicht angegeben. Unten steht das Zitat der Ausgangsmail wie in Gmail
             („On … wrote:“); --no-quote lässt es weg.
             Liegt im Verlauf schon ein Entwurf, wird nichts angelegt (Exit 3, die Ausgabe nennt ihn).
---replace:  ersetzt genau diesen Entwurf im selben Verlauf statt einen zweiten anzulegen. Der alte wird vorher unter
-            ~/.local/state/access-mail/draft-backup gesichert. Wurde er inzwischen bearbeitet (neue Nachrichten-ID),
+--replace:  ersetzt genau diesen Entwurf (mit --reply-to im selben Verlauf) statt einen zweiten anzulegen. Der alte
+            wird vorher unter ~/.local/state/access-mail/draft-backup gesichert. Wurde er inzwischen bearbeitet (neue Nachrichten-ID),
             hat er Anhänge und fehlt --attach, oder liegt er in einem anderen Verlauf: nichts geändert.
             Ebenso, wenn An oder Cc des alten abweichen und --to bzw. --cc fehlt (--cc '' = bewusst ohne), bei Bcc
             oder anderem Absender und wenn der Betreff nicht zur Ausgangsmail passt. Danach wird gegengeprüft; nicht
             bestanden: Exit 1, nicht wiederholen, erst im Postfach nachsehen.
+            Ohne --reply-to: für einen Entwurf, der eine neue Mail ist und allein in seinem Verlauf liegt; --to und
+            --subject sind dann Pflicht, zitiert wird nichts. Liegt dort noch eine Nachricht: nichts geändert.
 --html:     Text ist HTML (sonst Klartext). --body-file und --attach nur aus den Ablage-Ordnern (downloadDirs).
 Der Entwurf bleibt im Postfach liegen; Senden macht ein Mensch in Gmail.`;
 
@@ -87,7 +90,6 @@ async function cmdDraft(opt, config, deps) {
   if (!opt.from) throw new AccessReadError('draft braucht --from <postfach>', { usage: true });
   if ((opt.body == null) === (opt['body-file'] == null)) throw new AccessReadError('draft braucht genau eins von --body oder --body-file', { usage: true });
   if (!opt['reply-to'] && (!opt.to || !opt.subject)) throw new AccessReadError('draft braucht --to und --subject (oder --reply-to)', { usage: true });
-  if (opt.replace != null && !opt['reply-to']) throw new AccessReadError('--replace geht nur mit --reply-to', { usage: true });
   if (opt.subject != null && /[\r\n]/.test(opt.subject)) throw new AccessReadError('--subject: Zeilenumbruch nicht erlaubt', { usage: true });
   const mb = resolveMailbox(config, opt.from);
   // Nur der Schlüssel der Mail-Delegierung und nur ihre Domains, nie ein anderes delegated-Konto (reviewer S112 B3)

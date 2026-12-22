@@ -44,16 +44,17 @@ const betreffKern = (b) => String(b ?? '').replace(/^(\s*(re|aw|antw)\s*:)+/i, '
  * eigenen Verlauf `t-<id>`. Mit `draftId` steht sie in der Entwurfsliste; PUT drafts/<id> ersetzt sie (neue
  * Nachrichten-ID, wie am echten Gmail beobachtet), POST drafts legt eine an. Beide lesen das gesendete MIME samt
  * Anhängen; ohne In-Reply-To oder mit fremdem Betreff landet der Entwurf wie laut API-Schema in einem neuen Verlauf.
+ * Mit `keepThread` bleibt er im angegebenen Verlauf (was Gmail bei einem alleinstehenden Entwurf tut, ist nicht belegt).
  * `f.mails`: der aktuelle Stand (eigene Kopie), änderbar.
  */
-export function google({ boxes = [`sascha@${DOM}`, `hello@${DOM}`, `mail@${DOM}`, `warehouse@${DOM}`], mails: start = {} } = {}) {
+export function google({ boxes = [`sascha@${DOM}`, `hello@${DOM}`, `mail@${DOM}`, `warehouse@${DOM}`], mails: start = {}, keepThread = false } = {}) {
   const log = [];
   const mails = { ...start };
   /** Entwurf aus dem Rumpf eines POST/PUT unter `id` ablegen. */
   const ablegen = (id, draftId, { raw, threadId }) => {
     const { headers, ...body } = payloadOf(Buffer.from(raw, 'base64url').toString('utf8'));
     const kopf = Object.fromEntries(headers.map((h) => [h.name, h.value]));
-    const passt = threadId && kopf['In-Reply-To'] && Object.keys(mails).some((x) => verlaufOf(x) === threadId && betreffKern(mails[x].headers.Subject) === betreffKern(kopf.Subject));
+    const passt = threadId && (keepThread || (kopf['In-Reply-To'] && Object.keys(mails).some((x) => verlaufOf(x) === threadId && betreffKern(mails[x].headers.Subject) === betreffKern(kopf.Subject))));
     mails[id] = { labels: ['DRAFT'], headers: kopf, body, raw, thread: passt ? threadId : `t-neu-${id}`, draftId };
     return { id: draftId, message: { id, threadId: mails[id].thread, labelIds: ['DRAFT'] } };
   };

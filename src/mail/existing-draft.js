@@ -68,6 +68,29 @@ export async function threadDrafts({ token, mailbox, threadId, enthaelt = null, 
   return { messages: t.messages, entwuerfe: t.messages.filter(isDraft).map(draftSummary) };
 }
 
+/**
+ * Verlauf eines Entwurfs, der ohne Ausgangsmail ersetzt werden soll: gelesen aus dem Entwurf selbst (nur Kopfzeilen, über
+ * den Wächter). Fehlt er oder ist er kein Entwurf (mehr): Fehler, nichts geändert.
+ * @returns {Promise<string>}
+ */
+export async function draftThreadId({ token, mailbox, id, fetchImpl }) {
+  const m = await messageOrNull({ token, mailbox, id, fetchImpl });
+  if (!m) throw new AccessReadError(`replace: Nachricht ${id} gibt es im Postfach nicht oder sie wurde inzwischen bearbeitet (neue ID); nichts geändert`);
+  if (!isDraft(m)) throw new AccessReadError(`replace: Nachricht ${id} ist kein Entwurf oder liegt im Papierkorb; nichts geändert`);
+  return m.threadId;
+}
+
+/** Nachricht (nur Kopfzeilen) oder null, wenn Gmail sie nicht kennt (404); jeder andere Fehler wirft. */
+export async function messageOrNull({ token, mailbox, id, fetchImpl }) {
+  let m;
+  try { m = await gmailGet({ token, mailbox, path: `messages/${id}`, params: { format: 'metadata', metadataHeaders: ['From', 'Subject'] }, fetchImpl }); } catch (e) {
+    if (e?.status === 404) return null;
+    throw e;
+  }
+  if (m.id !== id || typeof m.threadId !== 'string') throw new AccessReadError('Nachricht: Antwort unvollständig');
+  return m;
+}
+
 const TEXT_TYPES = new Set(['text/plain', 'text/html']);
 /**
  * Dateinamen aller Teile, die nicht Text der Mail sind: Anhänge, eingebettete Bilder (inline, Content-ID), Teile mit

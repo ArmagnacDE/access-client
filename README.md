@@ -79,12 +79,13 @@ export * from 'access-client/gmail';
 - **Entwurf mit Profil-Prüfung:** `createCheckedDraft({ token, expectedMailbox, to, subject, html | text, attachments, cc, reply })`
   legt genau einen Entwurf an, und nur, wenn das Gmail-Profil des Tokens `expectedMailbox` ist. Bei 5xx oder
   Verbindungsabbruch kein zweiter Versuch (der Entwurf kann trotzdem entstanden sein), Fehler mit „NICHT wiederholen“.
-- **Entwurf ersetzen (ab v1.14.0):** `updateCheckedDraft({ …wie oben, messageId, reply: { threadId, … } })` ändert genau
-  den Entwurf mit dieser Nachrichten-ID in diesem Verlauf (PUT `drafts/<id>`), mit denselben Prüfungen und ohne zweiten
-  Versuch. Die Entwurfs-ID löst `resolveDraftId` unmittelbar vorher auf: Gmail vergibt bei jeder Bearbeitung eine neue
-  Nachrichten-ID, eine von Hand weitergeschriebene Fassung passt also nicht mehr und bleibt stehen. Die alte Fassung ist
-  danach weg; sichern muss der Aufrufer (`draftMail` tut es). `gmailGet` lässt `drafts` weiter nicht zu;
-  `resolveDraftId` holt nur IDs (festes `fields`).
+- **Entwurf ersetzen (ab v1.14.0):** `updateCheckedDraft({ …wie oben, messageId, previousRaw, reply: { threadId, … } })`
+  ändert genau den Entwurf mit dieser Nachrichten-ID in diesem Verlauf (PUT `drafts/<id>`), mit denselben Prüfungen und
+  ohne zweiten Versuch. Die Entwurfs-ID löst `resolveDraftId` vorher auf (holt nur IDs, festes `fields`). Direkt vor dem
+  PUT wird der eine Entwurf noch einmal gelesen und mit `previousRaw` verglichen, der gesicherten Fassung: Eine von Hand
+  weitergeschriebene bleibt stehen, auch wenn Gmail die Nachrichten-ID nicht gewechselt hätte. Der Inhalt verlässt die
+  Prüfung nicht. Die alte Fassung ist nach dem PUT weg; sichern muss der Aufrufer (`draftMail` tut es). `gmailGet` lässt
+  `drafts` weiter nicht zu.
 
 ## Dienstkonto-Token: Wiederholung bei vorübergehenden Fehlern (ab v1.12.0)
 

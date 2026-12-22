@@ -71,7 +71,8 @@ export function google({ boxes = [`sascha@${DOM}`, `hello@${DOM}`, `mail@${DOM}`
     const u = new URL(url);
     const method = init.method ?? 'GET';
     log.push({ method, url: String(url), host: u.host, path: decodeURIComponent(u.pathname), q: Object.fromEntries(u.searchParams), body: init.body });
-    const ok = (body, status = 200) => ({ ok: status < 400, status, json: async () => body });
+    // Fehler in der Form der Gmail-API; nur daran erkennt der Client „gibt es nicht“ und eine Absage von Gmail selbst
+    const ok = (body, status = 200) => ({ ok: status < 400, status, json: async () => (typeof body.error === 'object' ? { error: { code: status, ...(status === 404 ? { status: 'NOT_FOUND', errors: [{ domain: 'global', reason: 'notFound' }] } : {}), ...body.error } } : body) });
     if (u.host === 'oauth2.googleapis.com') {
       const c = claimsOf(new URLSearchParams(String(init.body)).get('assertion'));
       if (!boxes.includes(c.sub)) return ok({ error: 'invalid_grant', error_description: 'Invalid email or User ID' }, 400);
@@ -144,9 +145,10 @@ export function setup(t, konfig = KONFIG) {
   return { dir, ablage, env: { ...process.env, HOME: dir, GOOGLE_CONFIG_DIR: dir, ACCESS_READ_CONFIG: cfg } };
 }
 
+/** Das Löschen läuft im Paket nicht über fetchImpl; hier geht es, wenn nicht anders angegeben, an dieselbe Attrappe. */
 export async function call(run, argv, deps) {
   let out = ''; let err = '';
-  const code = await run(argv, { probeDelaysMs: [0], ...deps, stdout: { write: (s) => { out += s; } }, stderr: { write: (s) => { err += s; } } });
+  const code = await run(argv, { probeDelaysMs: [0], deleteImpl: deps.fetchImpl, ...deps, stdout: { write: (s) => { out += s; } }, stderr: { write: (s) => { err += s; } } });
   return { code, out, err, json: code !== 2 && out.startsWith('{') ? JSON.parse(out) : null };
 }
 export const draftCalls = (f) => f.log.filter((c) => c.method !== 'GET' && c.host === 'gmail.googleapis.com');

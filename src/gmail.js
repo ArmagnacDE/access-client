@@ -3,6 +3,7 @@
 // Keine Fremd-Abhängigkeiten (Node ≥ 22, natives fetch).
 
 import { randomBytes } from 'node:crypto';
+import https from 'node:https';
 import { getAccessToken } from './google-auth.js';
 import { isSecurityMail, securityExclusionQuery } from './security-mail.js';
 
@@ -113,13 +114,34 @@ export async function gmailPost({ token, mailbox = 'me', path, body, method = 'P
 // Methode oder ein Pfad ist nicht übergebbar; Mails, Verläufe, Papierkorb und Sammel-Löschen sind damit unerreichbar.
 // drafts.delete löscht sofort und endgültig (kein Papierkorb) und braucht nur gmail.compose.
 const DRAFT_ID_RE = /^[A-Za-z0-9_-]{1,200}$/;
-function gmailDeleteDraft({ token, mailbox, draftId, fetchImpl, timeoutMs = 30_000 }) {
+const ANSWER_MAX = 64 * 1024; // so viel einer Antwort wird behalten; mehr ist keine Gmail-Antwort auf ein Löschen
+
+/**
+ * Genau eine Anfrage an genau diese Adresse. Nicht fetch: Das folgt Weiterleitungen (307 → zweites Löschen auf einem anderen
+ * Ziel) und wiederholt bei 421 von selbst, was sich nicht abschalten lässt (Codex PR #25). node:https tut beides nie; `agent:
+ * false` nimmt dazu eine frische Verbindung. Eine abgebrochene Antwort ist ein Fehler, nie eine leere Antwort.
+ */
+function requestOnce(url, { method, headers, signal }) {
+  return new Promise((ok, fehler) => {
+    const req = https.request(url, { method, headers, signal, agent: false }, (res) => {
+      const teile = [];
+      let laenge = 0;
+      res.on('data', (c) => { if (laenge < ANSWER_MAX) teile.push(c); laenge += c.length; });
+      res.on('error', fehler);
+      res.on('end', () => ok({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, json: async () => JSON.parse(Buffer.concat(teile).toString('utf8')) }));
+    });
+    req.on('error', fehler);
+    req.end();
+  });
+}
+
+function gmailDeleteDraft({ token, mailbox, draftId, deleteImpl, timeoutMs = 30_000 }) {
   if (!token) throw new Error('Gmail: kein Zugangstoken');
   if (typeof draftId !== 'string' || !DRAFT_ID_RE.test(draftId)) throw new Error('Gmail: Entwurfs-ID ungültig');
   const path = `drafts/${draftId}`;
   assertNoSend(path);
   assertNoSend(mailbox);
-  return fetchImpl(`${GMAIL_USERS}${encodeURIComponent(mailbox)}/${path}`, {
+  return deleteImpl(`${GMAIL_USERS}${encodeURIComponent(mailbox)}/${path}`, {
     method: 'DELETE', headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(timeoutMs),
   });
 }
@@ -323,15 +345,9 @@ export async function createCheckedDraft({ token, expectedMailbox, to, subject, 
 const DRAFT_LIST_FIELDS = 'drafts(id,message(id,threadId)),nextPageToken';
 const DRAFT_LIST_PAGES = 20; // je 500 Entwürfe; darüber Abbruch statt halber Suche
 
-/**
- * Entwurfs-ID zur Nachrichten-ID eines Entwurfs. Bei 0 oder mehr als 1 Treffer, einem anderen Verlauf oder einer
- * kaputten Antwort: Fehler. Schreibt nichts. Dass die Nachrichten-ID bei jeder Bearbeitung wechselt, ist am echten Gmail
- * beobachtet, im API-Schema aber nicht zugesichert; ob der Entwurf unverändert ist, prüft assertDraftUnchanged.
- * @returns {Promise<string>}
- */
-export async function resolveDraftId({ token, mailbox, messageId, threadId, fetchImpl = fetch }) {
-  if (!GMAIL_ID_RE.test(String(messageId ?? '')) || !GMAIL_ID_RE.test(String(threadId ?? ''))) throw new Error('Gmail-Entwurf: Nachrichten-ID oder Verlaufs-ID ungültig');
-  const treffer = [];
+/** Alle Entwürfe des Postfachs, nur als IDs; eine kaputte oder zu lange Liste ist ein Fehler, nie eine halbe Liste. */
+async function listDrafts({ token, mailbox, fetchImpl }) {
+  const alle = [];
   let pageToken;
   let seiten = 0;
   do {
@@ -340,15 +356,33 @@ export async function resolveDraftId({ token, mailbox, messageId, threadId, fetc
     if (j.drafts !== undefined && !Array.isArray(j.drafts)) throw new GmailReadError('Gmail-Entwürfe: Antwort ohne Liste');
     for (const d of j.drafts ?? []) {
       if (typeof d?.id !== 'string' || typeof d?.message?.id !== 'string') throw new GmailReadError('Gmail-Entwürfe: Eintrag ohne id');
-      if (d.message.id === messageId) treffer.push(d);
+      alle.push(d);
     }
     if (j.nextPageToken !== undefined && (typeof j.nextPageToken !== 'string' || !PAGE_TOKEN_RE.test(j.nextPageToken))) throw new GmailReadError('Gmail-Entwürfe: Seitentoken ungültig');
     pageToken = j.nextPageToken;
   } while (pageToken);
+  return alle;
+}
+
+/** Wie resolveDraftId, dazu die ganze gelesene Liste. */
+async function findDraft({ token, mailbox, messageId, threadId, fetchImpl }) {
+  if (!GMAIL_ID_RE.test(String(messageId ?? '')) || !GMAIL_ID_RE.test(String(threadId ?? ''))) throw new Error('Gmail-Entwurf: Nachrichten-ID oder Verlaufs-ID ungültig');
+  const liste = await listDrafts({ token, mailbox, fetchImpl });
+  const treffer = liste.filter((d) => d.message.id === messageId);
   if (!treffer.length) throw new Error('Gmail-Entwurf: kein Entwurf mit dieser Nachrichten-ID (inzwischen bearbeitet, gesendet oder gelöscht)');
   if (treffer.length > 1) throw new Error(`Gmail-Entwurf: Nachrichten-ID passt zu ${treffer.length} Entwürfen, nicht eindeutig`);
   if (treffer[0].message.threadId !== threadId || !GMAIL_ID_RE.test(treffer[0].id)) throw new Error('Gmail-Entwurf: Entwurf liegt in einem anderen Verlauf');
-  return treffer[0].id;
+  return { id: treffer[0].id, liste };
+}
+
+/**
+ * Entwurfs-ID zur Nachrichten-ID eines Entwurfs. Bei 0 oder mehr als 1 Treffer, einem anderen Verlauf oder einer
+ * kaputten Antwort: Fehler. Schreibt nichts. Dass die Nachrichten-ID bei jeder Bearbeitung wechselt, ist am echten Gmail
+ * beobachtet, im API-Schema aber nicht zugesichert; ob der Entwurf unverändert ist, prüft assertDraftUnchanged.
+ * @returns {Promise<string>}
+ */
+export async function resolveDraftId({ token, mailbox, messageId, threadId, fetchImpl = fetch }) {
+  return (await findDraft({ token, mailbox, messageId, threadId, fetchImpl })).id;
 }
 
 /** Nur für die Prüfung direkt vor dem Schreiben; der Inhalt verlässt die Funktion darunter nicht. */
@@ -360,8 +394,8 @@ const DRAFT_CHECK_FIELDS = 'id,message(id,threadId,labelIds,raw)';
  * Abruf. Gibt nichts zurück; `previousRaw` kam vorher durch den Wächter (gmailGet), Neues wird nicht herausgegeben.
  * Zwischen dieser Prüfung und dem Schreiben bleibt eine kleine Lücke: Die Gmail-API kennt keine Vorbedingung (etag).
  */
-async function assertDraftUnchanged({ token, mailbox, draftId, messageId, threadId, previousRaw, fetchImpl }) {
-  const d = await rawGet({ token, mailbox, path: `drafts/${draftId}`, params: { format: 'raw', fields: DRAFT_CHECK_FIELDS }, fetchImpl, timeoutMs: 60_000 });
+async function assertDraftUnchanged({ token, mailbox, draftId, messageId, threadId, previousRaw, fetchImpl, timeoutMs = 60_000 }) {
+  const d = await rawGet({ token, mailbox, path: `drafts/${draftId}`, params: { format: 'raw', fields: DRAFT_CHECK_FIELDS }, fetchImpl, timeoutMs });
   const m = d.message;
   const labels = Array.isArray(m?.labelIds) ? m.labelIds : [];
   const gleich = d.id === draftId && m?.id === messageId && m.threadId === threadId && labels.includes('DRAFT') && !labels.includes('TRASH')
@@ -417,20 +451,26 @@ export async function updateCheckedDraft({ token, expectedMailbox, messageId, pr
   return { draftId, messageId: neu.id, threadId: neu.threadId, mailbox: want };
 }
 
+async function checkedDraft({ token, expectedMailbox, messageId, threadId, draftId, fetchImpl }) {
+  const want = wantedMailbox(expectedMailbox);
+  if (typeof messageId !== 'string') throw new Error('Gmail-Entwurf: Nachrichten-ID ungültig');
+  await assertProfile({ token, want, fetchImpl, nichts: 'nichts gelöscht' });
+  const { id, liste } = await findDraft({ token, mailbox: want, messageId, threadId, fetchImpl });
+  if (draftId != null && id !== draftId) throw new Error('Gmail-Entwurf: Nachrichten-ID gehört zu einem anderen Entwurf');
+  return { id, liste };
+}
 /**
  * Entwurfs-ID zu einer Nachrichten-ID, mit Profil-Prüfung: gehört der Token zu genau diesem Postfach, gibt es genau einen
  * Entwurf dazu und ist es der erwartete (`draftId`, wenn angegeben)? Liest nur IDs, schreibt nichts.
  */
 export async function checkedDraftId({ token, expectedMailbox, messageId, threadId, draftId = null, fetchImpl = fetch }) {
-  const want = wantedMailbox(expectedMailbox);
-  if (typeof messageId !== 'string') throw new Error('Gmail-Entwurf: Nachrichten-ID ungültig');
-  await assertProfile({ token, want, fetchImpl, nichts: 'nichts gelöscht' });
-  const id = await resolveDraftId({ token, mailbox: want, messageId, threadId, fetchImpl });
-  if (draftId != null && id !== draftId) throw new Error('Gmail-Entwurf: Nachrichten-ID gehört zu einem anderen Entwurf');
-  return id;
+  return (await checkedDraft({ token, expectedMailbox, messageId, threadId, draftId, fetchImpl })).id;
 }
 
-/** Gibt es den Entwurf noch? Nachlesen nach unklarem Löschen; false nur bei 404, jeder andere Fehler wirft. */
+/**
+ * Gibt es den Entwurf noch? Nachlesen nach unklarem Löschen. false nur, wenn Gmail selbst „nicht gefunden“ meldet
+ * (GmailReadError.notFound); jeder andere Fehler wirft, auch eine 404-Seite, die keine Gmail-Antwort ist.
+ */
 export async function draftExists({ token, mailbox, draftId, fetchImpl = fetch }) {
   if (typeof draftId !== 'string' || !DRAFT_ID_RE.test(draftId)) throw new Error('Gmail-Entwurf: Entwurfs-ID ungültig');
   try {
@@ -438,43 +478,59 @@ export async function draftExists({ token, mailbox, draftId, fetchImpl = fetch }
     if (d.id !== draftId) throw new GmailReadError('Gmail-Entwurf: Antwort ohne passende Entwurfs-ID');
     return true;
   } catch (e) {
-    if (e?.status === 404) return false;
+    if (e?.notFound) return false;
     throw e;
   }
+}
+
+/**
+ * Steht der Entwurf nachweislich noch genau als `previousRaw` im Postfach? false auch, wenn das nicht lesbar ist: Der
+ * Aufrufer entfernt danach seine Sicherung, und die darf im Zweifel nicht fehlen. Liest nur.
+ */
+export async function draftUnchanged({ token, mailbox, draftId, messageId, threadId, previousRaw, fetchImpl = fetch }) {
+  try {
+    await assertDraftUnchanged({ token, mailbox, draftId, messageId, threadId, previousRaw, fetchImpl, timeoutMs: 20_000 });
+    return true;
+  } catch { return false; }
 }
 
 /**
  * Genau einen Entwurf endgültig löschen (drafts.delete, kein Papierkorb). `draftId`, `messageId`, `threadId` und
  * `previousRaw` (raw aus messages.get, die gesicherte Fassung) beschreiben, was gelöscht werden soll; direkt vor dem
  * Löschen wird der Entwurf damit verglichen, eine inzwischen bearbeitete Fassung bleibt stehen (Restlücke siehe
- * assertDraftUnchanged). Kein zweiter Versuch; vorher sichern muss der Aufrufer. Ist sicher nichts gelöscht (Fehler vor
- * dem Aufruf oder Absage 4xx), trägt der Fehler `nichtsGeschrieben: true`.
+ * assertDraftUnchanged). `pending`: weitere Entwürfe { draftId, messageId, threadId }, die danach gelöscht werden sollen;
+ * fehlt einer in der Liste, die hier ohnehin neu gelesen wird, wird nichts gelöscht, und der Fehler nennt ihn in `fehlend`.
+ * Höchstens eine Anfrage, ohne Weiterleitung und Wiederholung (requestOnce); `fetchImpl` gilt nur fürs Lesen, `deleteImpl`
+ * ist für Tests. Vorher sichern muss der Aufrufer. Ist sicher nichts gelöscht (Fehler vor dem Aufruf oder Absage 4xx von
+ * Gmail selbst), trägt der Fehler `nichtsGeschrieben: true`; jede andere Antwort ist unklar.
  * @returns {Promise<{ draftId: string, mailbox: string }>}
  */
-export async function deleteCheckedDraft({ token, expectedMailbox, draftId, messageId, threadId, previousRaw, fetchImpl = fetch }) {
+export async function deleteCheckedDraft({ token, expectedMailbox, draftId, messageId, threadId, previousRaw, pending = [], fetchImpl = fetch, deleteImpl = requestOnce }) {
   let want;
   try {
     if (typeof draftId !== 'string' || !DRAFT_ID_RE.test(draftId)) throw new Error('Gmail-Entwurf: Entwurfs-ID fehlt oder ist ungültig');
     if (typeof previousRaw !== 'string' || !previousRaw) throw new Error('Gmail-Entwurf: previousRaw (gesicherte Fassung) fehlt');
     want = wantedMailbox(expectedMailbox);
-    await checkedDraftId({ token, expectedMailbox: want, messageId, threadId, draftId, fetchImpl });
+    const { liste } = await checkedDraft({ token, expectedMailbox: want, messageId, threadId, draftId, fetchImpl });
+    const fehlend = pending.filter((p) => !liste.some((d) => d.id === p.draftId && d.message.id === p.messageId && d.message.threadId === p.threadId)).map((p) => p.draftId);
+    if (fehlend.length) throw Object.assign(new Error(`Gmail-Entwurf: nicht mehr so in der Entwurfsliste: ${fehlend.join(', ')}`), { fehlend });
     await assertDraftUnchanged({ token, mailbox: want, draftId, messageId, threadId, previousRaw, fetchImpl });
   } catch (e) {
     if (!/nichts gelöscht$/.test(e.message)) e.message = `${e.message}; nichts gelöscht`;
     throw Object.assign(e, { nichtsGeschrieben: true });
   }
+  const unklar = (was) => new Error(`Gmail-Entwurf: ${was}; Entwurf evtl. gelöscht, im Postfach prüfen, NICHT wiederholen`);
   let res;
   try {
-    res = await gmailDeleteDraft({ token, mailbox: want, draftId, fetchImpl });
+    res = await gmailDeleteDraft({ token, mailbox: want, draftId, deleteImpl });
   } catch (e) {
-    throw new Error(`Gmail-Entwurf: Verbindung abgebrochen (${e?.cause?.code ?? e?.name ?? 'Fehler'}); Entwurf evtl. gelöscht, im Postfach prüfen, NICHT wiederholen`);
+    throw unklar(`Verbindung abgebrochen (${[e?.code, e?.cause?.code].find((c) => typeof c === 'string') ?? e?.name ?? 'Fehler'})`);
   }
-  if (res.status >= 500) throw new Error(`Gmail-Entwurf: API ${res.status}; Entwurf evtl. gelöscht, im Postfach prüfen, NICHT wiederholen`);
-  if (!res.ok) {
-    const json = await res.json().catch(() => ({}));
-    throw Object.assign(new Error(`Gmail-Entwurf: API ${res.status}: ${String(json?.error?.message ?? '').slice(0, 200)}; nichts gelöscht`), { nichtsGeschrieben: true });
-  }
-  return { draftId, mailbox: want };
+  if (res.ok) return { draftId, mailbox: want };
+  const json = await res.json().catch(() => null);
+  // Nur eine Absage, die erkennbar von Gmail kommt, belegt „nichts gelöscht“; Weiterleitung, 421 oder eine HTML-Seite nicht
+  if (res.status < 400 || res.status >= 500 || !isGmailError(json, res.status)) throw unklar(`API ${res.status}`);
+  throw Object.assign(new Error(`Gmail-Entwurf: API ${res.status}: ${json.error.message.slice(0, 200)}; nichts gelöscht`), { nichtsGeschrieben: true });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -494,9 +550,17 @@ export const GMAIL_PARAM_NOT_ALLOWED = 'GMAIL_PARAM_NOT_ALLOWED';
 /** Fester Fehlercode: die Verlaufsliste (history) hat eine unerwartete Form; nichts davon zurückgegeben (ab v1.9.0). */
 export const GMAIL_HISTORY_INVALID = 'GMAIL_HISTORY_INVALID';
 
+/**
+ * `notFound`: Gmail selbst meldet, dass es das Objekt nicht gibt (JSON-Fehler 404 „notFound“). `status` 404 allein kann auch
+ * die Seite eines Proxys oder eine unlesbare Antwort sein.
+ */
 export class GmailReadError extends Error {
-  constructor(message, { status = null, scope = false, code = null } = {}) { super(message); this.status = status; this.scope = scope; this.code = code; }
+  constructor(message, { status = null, scope = false, code = null, notFound = false } = {}) { super(message); this.status = status; this.scope = scope; this.code = code; this.notFound = notFound; }
 }
+/** Fehlerantwort in Gmails Form ({ error: { code, message, … } }), passend zum HTTP-Status? */
+const isGmailError = (json, status) => json?.error?.code === status && typeof json.error.message === 'string';
+const isNotFound = (json, status) => status === 404 && isGmailError(json, status)
+  && (json.error.status === 'NOT_FOUND' || (Array.isArray(json.error.errors) && json.error.errors.some((x) => x?.reason === 'notFound')));
 
 // ---------------------------------------------------------------------------------------------
 // Sicherheitsmails gesperrt. Mails mit dem konfigurierten Sperr-Label (Passwort-Reset, Login-Codes, 2FA; gesetzt von
@@ -813,7 +877,7 @@ async function rawGet({ token, mailbox, path, params = {}, fetchImpl = fetch, ti
   if (!res.ok) {
     const msg = String(json?.error?.message ?? res.status).slice(0, 200);
     const scope = res.status === 403 && /insufficient|scope|permission/i.test(msg);
-    throw new GmailReadError(`Gmail API ${res.status}: ${msg}`, { status: res.status, scope });
+    throw new GmailReadError(`Gmail API ${res.status}: ${msg}`, { status: res.status, scope, notFound: isNotFound(json, res.status) });
   }
   if (bodyError || !json || typeof json !== 'object' || Array.isArray(json)) {
     throw new GmailReadError(`Gmail-Antwort unvollständig (${bodyError ?? 'kein Objekt'})`, { status: res.status });

@@ -4,6 +4,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { call, COMPOSE, DOM, draftCalls, google, KONFIG, READONLY, scopesAngefragt, setup } from './helpers/google-mail-fake.mjs';
@@ -12,7 +14,7 @@ import { DELETE_MAX } from '../src/mail/delete.js';
 import * as gmail from '../src/gmail.js';
 
 const FROM = `hello@${DOM}`;
-const mime = (text) => `To: k@kunde.example\r\nSubject: Re: Frage\r\n\r\n${text}\r\n`;
+const mime = (text, betreff = 'Re: Frage') => `To: Kunde <k@kunde.example>\r\nSubject: ${betreff}\r\nDate: Mon, 21 Dec 2026 10:00:00 +0100\r\n\r\n${text}\r\n`;
 const b64 = (s) => Buffer.from(s).toString('base64url');
 const hash = (s) => createHash('sha256').update(s).digest('hex').slice(0, 12);
 const kunde = (x = {}) => ({ labels: ['INBOX'], headers: { From: 'Kunde <k@kunde.example>', Subject: 'Frage' }, thread: 't-1', ...x });
@@ -29,6 +31,9 @@ const loeschen = (...n) => ['draft-delete', '--from', FROM, ...n.flatMap((x) => 
 const ordner = (dir) => path.join(dir, '.local/state/access-mail/draft-backup');
 const sicherungen = (dir) => (fs.existsSync(ordner(dir)) ? fs.readdirSync(ordner(dir)) : []);
 const antwort = (status, body = {}) => ({ ok: status < 400, status, json: async () => body });
+/** Antwort eines Proxys statt Gmail: HTML, also kein JSON. */
+const html = (status) => ({ ok: status < 400, status, json: async () => { throw new SyntaxError('Unexpected token <'); } });
+const NICHT_DA = { error: { code: 404, message: 'Requested entity was not found.', errors: [{ domain: 'global', reason: 'notFound' }], status: 'NOT_FOUND' } };
 const abbruch = () => { throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } }); };
 const status = (r) => r.json.entwuerfe.map((e) => e.status);
 const geloescht = (f) => draftCalls(f).map((c) => `${c.method} ${c.path.split('/').slice(5).join('/')}`);
@@ -156,7 +161,9 @@ test('Änderung zwischen erster und zweiter Prüfung: der geänderte bleibt, Abb
       assert.deepEqual(geloescht(f), ['DELETE drafts/r-1'], name);
       assert.deepEqual(status(r), ['gelöscht', 'nicht gelöscht', 'nicht gelöscht'], name);
       assert.match(r.json.entwuerfe[2].grund, /nicht versucht/, name);
-      assert.equal(sicherungen(dir).length, 1, `${name}: nur die Sicherung des gelöschten bleibt`);
+      assert.equal(sicherungen(dir).length, 2, `${name}: die des gelöschten und die des geänderten bleiben, die des unveränderten nicht`);
+      assert.equal(fs.readFileSync(r.json.entwuerfe[1].sicherung, 'utf8'), mime('Alter Text 2'), `${name}: geprüfte Fassung`);
+      assert.equal(r.json.entwuerfe[2].sicherung, undefined, name);
       ohneMailinhalt(r, name);
     }
     // Nr. 1 ändert sich nach der ersten Prüfung aller, vor dem ersten DELETE
@@ -171,14 +178,16 @@ test('Änderung zwischen erster und zweiter Prüfung: der geänderte bleibt, Abb
       const r = await call(runMail, loeschen(1, 2), { fetchImpl: f, env });
       assert.equal(r.code, 4, `${name}: ${r.err}`);
       assert.equal(draftCalls(f).length, 0, name);
-      assert.deepEqual(sicherungen(dir), [], name);
+      assert.equal(sicherungen(dir).length, 1, `${name}: nur die des geänderten bleibt`);
+      assert.equal(fs.readFileSync(r.json.entwuerfe[0].sicherung, 'utf8'), mime('Alter Text 1'), name);
+      assert.match(r.json.hinweis, /mit sicherung/, name);
     }
   }
 });
 
 test('Teilabbruch durch Absage (4xx) beim zweiten: Ausgabe je Entwurf, Rest nicht versucht, Exit 1', async (t) => {
   const { env, dir } = setup(t);
-  const f = mitEingriff(google({ mails: drei() }), (m, p) => (m === 'DELETE' && p === 'drafts/r-2' ? antwort(403, { error: { message: 'Delegation denied' } }) : undefined));
+  const f = mitEingriff(google({ mails: drei() }), (m, p) => (m === 'DELETE' && p === 'drafts/r-2' ? antwort(403, { error: { code: 403, message: 'Delegation denied' } }) : undefined));
   const r = await call(runMail, loeschen(1, 2, 3), { fetchImpl: f, env });
   assert.equal(r.code, 1);
   assert.deepEqual(status(r), ['gelöscht', 'nicht gelöscht', 'nicht gelöscht']);
@@ -279,7 +288,7 @@ test('falsches Postfach: Entwurf liegt woanders oder Token gehört einem anderen
   {
     const { env } = setup(t);
     // Im Postfach mail@ gibt es die Entwürfe aus hello@ nicht
-    const f = mitEingriff(google({ mails: drei() }), (m, p, u) => (u.pathname.includes(encodeURIComponent(`mail@${DOM}`)) && /^(messages|threads)\//.test(p) ? antwort(404, { error: { message: 'Not Found' } }) : undefined));
+    const f = mitEingriff(google({ mails: drei() }), (m, p, u) => (u.pathname.includes(encodeURIComponent(`mail@${DOM}`)) && /^(messages|threads)\//.test(p) ? antwort(404, NICHT_DA) : undefined));
     const argv = loeschen(1, 2);
     argv[2] = `mail@${DOM}`;
     const r = await call(runMail, argv, { fetchImpl: f, env });
@@ -347,7 +356,7 @@ test('draft-delete, Gegenprobe: andere Nachricht fehlt danach oder Verlauf nicht
   const faelle = {
     'Nachricht fehlt': () => antwort(200, { id: 't-1', messages: [kopf('kunde1')] }),
     'Entwurf noch da': () => antwort(200, { id: 't-1', messages: ['kunde1', 'kunde2', 'alt1'].map(kopf) }),
-    'Verlauf 404, obwohl er weitere Mails hatte': () => antwort(404, { error: { message: 'weg' } }),
+    'Verlauf 404, obwohl er weitere Mails hatte': () => antwort(404, NICHT_DA),
     'nicht lesbar': () => antwort(500, {}),
   };
   for (const [name, danach] of Object.entries(faelle)) {
@@ -386,7 +395,7 @@ test('deleteCheckedDraft: fremdes Postfach, ungültige IDs, fehlende oder andere
     [{ previousRaw: undefined }, /previousRaw.*nichts gelöscht$/],
     [{}, /seit dem Lesen geändert.*nichts gelöscht$/],
   ]) {
-    await assert.rejects(gmail.deleteCheckedDraft({ token: 'T', expectedMailbox: 'owner@example.org', draftId: 'r-1', messageId: 'm-1', threadId: 't-1', previousRaw: b64('alt'), ...o, fetchImpl: f }),
+    await assert.rejects(gmail.deleteCheckedDraft({ token: 'T', expectedMailbox: 'owner@example.org', draftId: 'r-1', messageId: 'm-1', threadId: 't-1', previousRaw: b64('alt'), ...o, fetchImpl: f, deleteImpl: f }),
       (e) => muster.test(e.message) && e.nichtsGeschrieben === true, String(muster));
   }
   assert.ok(methoden.every((m) => m === 'GET'));
@@ -414,11 +423,191 @@ test('unvollständiger Entwurf fällt schon im Probelauf auf: kein Löschbefehl,
   assert.equal(r.json.loeschbefehl, undefined);
 });
 
-test('Löschbefehl passt in die Rückfrage: 5 Entwürfe, längste Adresse und fester Text der Rückfrage unter 512 Zeichen', () => {
+test('Löschbefehl passt in die Rückfrage: 5 Entwürfe mit den längsten echten IDs und unserer längsten Adresse unter 512 Zeichen', () => {
   // Längen wie am echten Gmail: Entwurfs-ID „r“ mit bis zu 20 Zeichen Zahl (auch negativ), Nachrichten-ID 16 Hex, Abdruck 12 Hex
-  const stand = `r-${'9'.repeat(19)}@${'f'.repeat(16)}.${'a'.repeat(12)}`;
-  const adresse = 'warehouse@armagnac.de';
-  const befehl = ['access-mail', 'draft-delete', '--from', adresse, ...Array.from({ length: DELETE_MAX }, () => ['--draft', stand]).flat(), '--delete'].join(' ');
-  const FESTER_TEXT = 120; // Reserve: Der Guard kürzt nur die Argumente auf 512 (company-docs #348), der feste Text kommt dazu
-  assert.ok(befehl.length + FESTER_TEXT <= 512, `${befehl.length} + ${FESTER_TEXT}`);
+  const lang = `r-${'9'.repeat(19)}@${'f'.repeat(16)}.${'a'.repeat(12)}`;
+  const befehl = ['access-mail', 'draft-delete', '--from', 'warehouse@armagnac.de', ...Array.from({ length: DELETE_MAX }, () => ['--draft', lang]).flat(), '--delete'].join(' ');
+  assert.ok(befehl.length <= 512, `${befehl.length}`);
+});
+
+test('Löschbefehl über 512 Zeichen: weder ausgegeben noch angenommen (Exit 2, nichts gelöscht); genau 512 gehen', async (t) => {
+  for (const laenge of [512, 513]) {
+    const { env, dir } = setup(t);
+    const ids = ['r-1', 'r-2', 'r-3'];
+    const befehl = () => `access-mail draft-delete --from ${FROM} ${ids.map((id, i) => `--draft ${id}@alt${i + 1}.${hash(mime(`Alter Text ${i + 1}`))}`).join(' ')} --delete`;
+    for (let i = 0; befehl().length < laenge; i = (i + 1) % 3) ids[i] += '9';
+    assert.equal(befehl().length, laenge);
+    const f = google({ mails: drei(Object.fromEntries(ids.map((draftId, i) => [`alt${i + 1}`, entwurf(i + 1, { draftId })]))) });
+    const probelauf = await call(runMail, [...PROBE, '--message', 'alt2', '--message', 'alt3'], { fetchImpl: f, env });
+    f.log.length = 0;
+    const echt = await call(runMail, befehl().split(' ').slice(1), { fetchImpl: f, env });
+    if (laenge === 512) {
+      assert.equal(probelauf.code, 0, probelauf.err);
+      assert.equal(probelauf.json.loeschbefehl, befehl());
+      assert.equal(echt.code, 0, echt.err);
+      assert.equal(draftCalls(f).length, 3);
+      continue;
+    }
+    for (const r of [probelauf, echt]) {
+      assert.equal(r.code, 2, r.err.split('\n')[0]);
+      assert.match(r.err.split('\n')[0], /513 Zeichen.*nur 512; nichts gelöscht\. Weniger Entwürfe je Aufruf/);
+      assert.doesNotMatch(r.out, /--delete/);
+    }
+    assert.equal(f.log.length, 0, 'mit --delete kein Netzzugriff');
+    assert.deepEqual(sicherungen(dir), []);
+  }
+});
+
+/** Echter lokaler Server für das Löschen; zählt jede Anfrage. Alles andere beantwortet die Attrappe. */
+async function loeschServer(t, antworten) {
+  const anfragen = [];
+  const srv = http.createServer((req, res) => {
+    anfragen.push(`${req.method} ${decodeURIComponent(req.url).split('/').slice(5).join('/')}`);
+    antworten(req, res);
+  });
+  await new Promise((f) => { srv.listen(0, '127.0.0.1', f); });
+  t.after(() => { srv.closeAllConnections(); srv.close(); });
+  const lokal = (url) => `http://127.0.0.1:${srv.address().port}${new URL(url).pathname}`;
+  // Gmail ist https; umgelenkt wird nur das Ziel, Verhalten und Optionen bleiben die der echten Anfrage
+  t.mock.method(https, 'request', (url, opt, cb) => http.request(lokal(url), opt, cb));
+  const base = google({ mails: drei() });
+  const f = async (url, init = {}) => (init.method === 'DELETE' ? fetch(lokal(url), init) : base(url, init));
+  return { anfragen, f, base };
+}
+
+test('echter Server: ein DELETE löst genau eine Anfrage aus, auch bei Weiterleitung (307, 308) und 421; Ausgang unklar, Abbruch, Exit 1', async (t) => {
+  for (const code of [307, 308, 421]) {
+    await t.test(String(code), async (t2) => {
+      const { env, dir } = setup(t2);
+      const { anfragen, f } = await loeschServer(t2, (req, res) => {
+        if (anfragen.length > 1) { res.writeHead(204).end(); return; }
+        res.writeHead(code, code === 421 ? {} : { Location: req.url.replace(/r-1$/, 'r-2') }).end();
+      });
+      const r = await call(runMail, loeschen(1, 3), { fetchImpl: f, deleteImpl: undefined, env });
+      assert.deepEqual(anfragen, ['DELETE drafts/r-1']);
+      assert.equal(r.code, 1, r.err);
+      assert.deepEqual(status(r), ['unklar', 'nicht gelöscht']);
+      assert.match(r.json.entwuerfe[0].grund, new RegExp(`API ${code}.*NICHT wiederholen`));
+      assert.equal(sicherungen(dir).length, 1);
+    });
+  }
+});
+
+test('echter Server: 204 gelöscht, Absage in Gmails Form sicher nicht gelöscht, Absage als HTML und Abbruch unklar; je eine Anfrage', async (t) => {
+  const faelle = {
+    204: [(res) => res.writeHead(204).end(), 0, 'gelöscht'],
+    '403 von Gmail': [(res) => res.writeHead(403, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: { code: 403, message: 'Delegation denied' } })), 4, 'nicht gelöscht'],
+    '403 als HTML': [(res) => res.writeHead(403).end('<html>Proxy</html>'), 1, 'unklar'],
+    'Verbindung weg': [(res) => res.destroy(), 1, 'unklar'],
+    'Antwort bricht ab': [(res) => { res.writeHead(200, { 'Content-Length': 100 }); res.write('{'); setImmediate(() => res.destroy()); }, 1, 'unklar'],
+  };
+  for (const [name, [tu, exit, soll]] of Object.entries(faelle)) {
+    await t.test(name, async (t2) => {
+      const { env } = setup(t2);
+      const { anfragen, f, base } = await loeschServer(t2, (req, res) => { if (exit === 0) delete base.mails.alt1; tu(res); });
+      const r = await call(runMail, loeschen(1), { fetchImpl: f, deleteImpl: undefined, env });
+      assert.deepEqual(anfragen, ['DELETE drafts/r-1']);
+      assert.equal(r.code, exit, r.err);
+      assert.deepEqual(status(r), [soll]);
+    });
+  }
+});
+
+test('Sicherung bleibt, wenn der nicht gelöschte Entwurf danach nicht lesbar ist', async (t) => {
+  for (const [name, danach] of Object.entries({ 500: () => antwort(500), HTML: () => html(200), Abbruch: abbruch })) {
+    const { env, dir } = setup(t);
+    let abgelehnt = false;
+    const f = mitEingriff(google({ mails: drei() }), (m, p) => {
+      if (m === 'DELETE') { abgelehnt = true; return antwort(403, { error: { code: 403, message: 'Delegation denied' } }); }
+      return abgelehnt && p === 'drafts/r-1' ? danach() : undefined;
+    });
+    const r = await call(runMail, loeschen(1, 2), { fetchImpl: f, env });
+    assert.equal(r.code, 4, `${name}: ${r.err}`);
+    assert.equal(sicherungen(dir).length, 1, `${name}: nur die des unlesbaren`);
+    assert.equal(fs.readFileSync(r.json.entwuerfe[0].sicherung, 'utf8'), mime('Alter Text 1'), name);
+    assert.equal(r.json.entwuerfe[1].sicherung, undefined, name);
+  }
+});
+
+test('fehlt vor einem DELETE ein später ausstehender Entwurf in der neu gelesenen Liste, wird nichts (weiter) gelöscht', async (t) => {
+  const fort = {
+    verschwunden: (mails, n) => { delete mails[`alt${n}`]; },
+    gesendet: (mails, n) => { mails[`alt${n}`] = { ...mails[`alt${n}`], labels: ['SENT'], draftId: undefined }; },
+    'neue Nachrichten-ID': (mails, n) => { mails[`neu${n}`] = { ...mails[`alt${n}`] }; delete mails[`alt${n}`]; },
+  };
+  for (const [name, tu] of Object.entries(fort)) {
+    // vor dem ersten DELETE, nach der Sicherung
+    {
+      const { env, dir } = setup(t);
+      const base = google({ mails: drei() });
+      let weg = false;
+      const f = mitEingriff(base, () => { if (!weg && sicherungen(dir).length === 2) { weg = true; tu(base.mails, 2); } return undefined; });
+      const r = await call(runMail, loeschen(1, 2), { fetchImpl: f, env });
+      assert.deepEqual(geloescht(f), [], name);
+      assert.equal(r.code, 4, `${name}: ${r.err}`);
+      assert.match(r.json.entwuerfe[0].grund, /nicht versucht/, name);
+      assert.match(r.json.entwuerfe[1].grund, /nicht mehr so in der Entwurfsliste/, name);
+      assert.match(r.err, /r-2: Entwurf steht nicht mehr/, name);
+      assert.deepEqual([sicherungen(dir).length, r.json.entwuerfe[0].sicherung], [1, undefined], name);
+      assert.equal(fs.readFileSync(r.json.entwuerfe[1].sicherung, 'utf8'), mime('Alter Text 2'), name);
+      ohneMailinhalt(r, name);
+    }
+    // vor dem zweiten DELETE: Nr. 3 fehlt, also bleibt auch Nr. 2
+    {
+      const { env, dir } = setup(t);
+      const base = google({ mails: drei() });
+      const f = mitEingriff(base, (m) => { if (m === 'DELETE') tu(base.mails, 3); return undefined; });
+      const r = await call(runMail, loeschen(1, 2, 3), { fetchImpl: f, env });
+      assert.deepEqual(geloescht(f), ['DELETE drafts/r-1'], name);
+      assert.equal(r.code, 1, `${name}: ${r.err}`);
+      assert.deepEqual(status(r), ['gelöscht', 'nicht gelöscht', 'nicht gelöscht'], name);
+      assert.equal(sicherungen(dir).length, 2, `${name}: gelöschter und fehlender`);
+    }
+  }
+});
+
+test('„weg“ nur bei Gmails eigener 404-Antwort: HTML, leeres JSON oder fremder Fehler nach unklarem Löschen → unklar, Abbruch, Exit 1', async (t) => {
+  const faelle = {
+    HTML: [() => html(404), false],
+    'leeres JSON': [() => antwort(404), false],
+    'JSON ohne notFound': [() => antwort(404, { error: { code: 404, message: 'Unknown path' } }), false],
+    'JSON mit anderem Code': [() => antwort(404, { error: { ...NICHT_DA.error, code: 502 } }), false],
+    'Gmail 404': [() => antwort(404, NICHT_DA), true],
+  };
+  for (const [name, [danach, weg]] of Object.entries(faelle)) {
+    const { env, dir } = setup(t);
+    let versucht = false;
+    const f = mitEingriff(google({ mails: { alt1: entwurf(1), alt2: entwurf(2) } }), (m, p) => {
+      if (m === 'DELETE' && p === 'drafts/r-1') { versucht = true; return antwort(500); }
+      return versucht && (p === 'drafts/r-1' || p === 'threads/t-1') ? danach() : undefined;
+    });
+    const r = await call(runMail, loeschen(1, 2), { fetchImpl: f, env });
+    assert.deepEqual(status(r), weg ? ['gelöscht', 'gelöscht'] : ['unklar', 'nicht gelöscht'], `${name}: ${r.err}`);
+    assert.equal(r.code, weg ? 0 : 1, name);
+    assert.equal(sicherungen(dir).length, weg ? 2 : 1, name);
+  }
+});
+
+test('Gegenprobe: Verlauf antwortet mit 404 als HTML → nicht belegt, Exit 1', async (t) => {
+  const { env } = setup(t);
+  let weg = false;
+  const f = mitEingriff(google({ mails: { alt1: entwurf(1) } }), (m, p) => {
+    if (m === 'DELETE') weg = true;
+    return weg && p === 'threads/t-1' ? html(404) : undefined;
+  });
+  const r = await call(runMail, loeschen(1), { fetchImpl: f, env });
+  assert.equal(r.code, 1, r.err);
+  assert.equal(r.json.gegenprobe.ok, false);
+});
+
+test('Probelauf: Empfänger und Betreff kommen aus demselben Rohinhalt wie der Fingerabdruck, in einer Lesung', async (t) => {
+  const { env } = setup(t);
+  const betreff = '=?UTF-8?B?UsO8Y2tmcmFnZQ==?=';
+  // Die Kopfzeilen-Ansicht zeigt noch die alte Fassung, der Rohinhalt schon die neue
+  const base = google({ mails: { alt1: entwurf(1, { headers: { To: 'Alt <alt@kunde.example>', Subject: 'Alter Betreff' }, raw: b64(mime('Neu', betreff)) }) } });
+  const r = await call(runMail, PROBE, { fetchImpl: base, env });
+  assert.equal(r.code, 0, r.err);
+  const [e] = r.json.entwuerfe;
+  assert.deepEqual([e.an, e.betreff, e.datum, e.stand], ['Kunde <k@kunde.example>', 'Rückfrage', 'Mon, 21 Dec 2026 10:00:00 +0100', `r-1@alt1.${hash(mime('Neu', betreff))}`]);
+  assert.equal(base.log.filter((c) => c.path.endsWith('/messages/alt1') && c.q.format === 'raw').length, 1);
 });

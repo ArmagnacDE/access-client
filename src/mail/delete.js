@@ -4,20 +4,25 @@
 // Der Aufrufer konfiguriert den Gmail-Wächter vorher; Nachrichten und Verläufe gehen durch ihn.
 //
 // Ablauf mit apply: 1. alle prüfen und alle sichern, sonst wird keiner gelöscht. 2. je Entwurf direkt vor dem Löschen noch
-// einmal prüfen (deleteCheckedDraft); bei Abweichung, Absage oder unklarem Ausgang Schluss, der Rest bleibt.
+// einmal prüfen (deleteCheckedDraft), dabei auch, ob alle noch ausstehenden in der Entwurfsliste stehen; bei Abweichung,
+// Absage oder unklarem Ausgang Schluss, der Rest bleibt. 3. Sicherungen nur dort entfernen, wo der Entwurf nachweislich
+// unverändert im Postfach steht: Sonst ist sie womöglich die letzte Fassung.
 
 import { createHash } from 'node:crypto';
-import { checkedDraftId, deleteCheckedDraft, draftExists, GMAIL_COMPOSE, GMAIL_READONLY } from '../gmail.js';
+import { checkedDraftId, deleteCheckedDraft, draftExists, draftUnchanged, GMAIL_COMPOSE, GMAIL_READONLY } from '../gmail.js';
 import { AccessReadError } from '../read/accounts.js';
 import { redact } from '../read/cli.js';
 import { completeMime, draftSummary, mailToken, MESSAGE_ID_RE, probe, readDraftMessage, removeBackup, saveDraftBackup, threadDrafts } from './existing-draft.js';
+import { rawHeaders } from './mime-head.js';
 import { lockThread } from './thread-lock.js';
 
-/**
- * Höchstens so viele Entwürfe je Aufruf: Die Rückfrage vor dem Löschen zeigt den ganzen Befehl, und sie fasst nur 512
- * Zeichen samt ihrem festen Text (Leno 22.12.2026). Test: „Löschbefehl passt in die Rückfrage“.
- */
+/** Höchstens so viele Entwürfe je Aufruf; lange Adressen und IDs senken das über COMMAND_MAX weiter. */
 export const DELETE_MAX = 5;
+/**
+ * Höchstlänge des ganzen Löschbefehls. Die Rückfrage vor dem Löschen (Guard, company-docs #348) zeigt von den Argumenten
+ * nur die ersten 512 Zeichen; was dahinter stünde, gäbe ein Mensch ungesehen frei. Gezählt wird samt „access-mail “.
+ */
+export const COMMAND_MAX = 512;
 export const WEG = 'gelöscht';
 export const DA = 'nicht gelöscht';
 export const UNKLAR = 'unklar';
@@ -52,12 +57,12 @@ export function parseTargets({ drafts = [], messages = [], apply = false }) {
   return ziele;
 }
 
-/** IDs aller Nachrichten eines Verlaufs; ein Verlauf, den es nicht mehr gibt (404), ist leer. */
+/** IDs aller Nachrichten eines Verlaufs; ein Verlauf, den es laut Gmail nicht mehr gibt (404 notFound), ist leer. */
 async function threadIds({ token, mailbox, threadId, fetchImpl }) {
   try {
     return (await threadDrafts({ token, mailbox, threadId, fetchImpl })).messages.map((m) => m.id);
   } catch (e) {
-    if (e?.status === 404) return [];
+    if (e?.notFound) return [];
     throw e;
   }
 }
@@ -67,22 +72,23 @@ const meldung = (e) => redact(String(e?.message ?? e)).slice(0, 300);
 /** Einen Entwurf prüfen und vollständig lesen; schreibt nichts. Ergänzt `e` um Angaben, Verlauf, raw und Stand. */
 async function checkOne(e, { tokens, mailbox, sperre, fetchImpl }) {
   const lesen = { token: tokens.read, mailbox, fetchImpl };
-  let kopf;
+  // Eine Lesung für alles: Empfänger und Betreff, die ein Mensch freigibt, kommen aus denselben Bytes wie der Fingerabdruck
+  let m;
   try {
-    kopf = await readDraftMessage({ ...lesen, id: e.nachrichtId, format: 'metadata' });
+    m = await readDraftMessage({ ...lesen, id: e.nachrichtId, format: 'raw' });
   } catch (x) {
-    if (x?.status === 404) throw new AccessReadError('Diese Fassung ist nicht mehr im Postfach (inzwischen bearbeitet, gesendet oder gelöscht)');
+    if (x?.notFound) throw new AccessReadError('Diese Fassung ist nicht mehr im Postfach (inzwischen bearbeitet, gesendet oder gelöscht)');
     throw x;
   }
-  const { nachrichtId, ...angaben } = draftSummary(kopf);
-  Object.assign(e, { angaben: { ...angaben, geaendert: Number(kopf.internalDate) > 0 ? new Date(Number(kopf.internalDate)).toISOString() : null }, threadId: kopf.threadId });
+  const { raw, internalDate, threadId } = m;
+  if (typeof raw !== 'string') throw new AccessReadError('Entwurf nicht vollständig lesbar');
+  const { nachrichtId, ...angaben } = draftSummary({ id: m.id, internalDate, payload: { headers: rawHeaders(raw) } });
+  Object.assign(e, { angaben: { ...angaben, geaendert: Number(internalDate) > 0 ? new Date(Number(internalDate)).toISOString() : null }, threadId });
   await sperre(e.threadId);
   // Der ganze Verlauf geht durch den Wächter: Eine Sicherheitsmail darin sperrt auch das Löschen
   e.verlaufVorher = await threadIds({ ...lesen, threadId: e.threadId });
   if (!e.verlaufVorher.includes(e.nachrichtId)) throw new AccessReadError('Entwurf steht nicht mehr in seinem Verlauf');
   e.entwurfId = await checkedDraftId({ token: tokens.compose, expectedMailbox: mailbox, messageId: e.nachrichtId, threadId: e.threadId, draftId: e.entwurfId, fetchImpl });
-  const { raw } = await readDraftMessage({ ...lesen, id: e.nachrichtId, threadId: e.threadId, format: 'raw' });
-  if (typeof raw !== 'string') throw new AccessReadError('Entwurf nicht vollständig lesbar');
   const abdruck = fingerprint(raw);
   if (e.abdruck != null && e.abdruck !== abdruck) throw new AccessReadError('Entwurf wurde seit dem Probelauf geändert');
   if (!completeMime(raw)) throw new AccessReadError('Sicherung nicht möglich: Gmail lieferte keinen vollständigen Entwurf');
@@ -104,35 +110,47 @@ async function checkAll(alle, { keyFile, mailbox, sperre, fetchImpl }) {
   return alle.some((e) => e.grund) ? null : tokens;
 }
 
-/** Alle sichern, bevor der erste gelöscht wird; scheitert eine, bleibt keine liegen. */
+/** Alle sichern, bevor der erste gelöscht wird; false, wenn eine scheitert. */
 function backupAll(alle, { mailbox, backupDir }) {
   for (const e of alle) {
     try {
       e.sicherung = saveDraftBackup({ dir: backupDir, mailbox, messageId: e.nachrichtId, raw: e.raw, nichts: 'nichts gelöscht' });
     } catch (x) {
       e.grund = meldung(x);
-      dropBackups(alle);
       return false;
     }
   }
   return true;
 }
-/** Sicherungen von Entwürfen, die sicher noch im Postfach stehen, wieder entfernen. */
-function dropBackups(alle) {
-  for (const e of alle) if (e.status === DA && e.sicherung) { removeBackup(e.sicherung); delete e.sicherung; }
+/**
+ * Unbenutzte Sicherungen entfernen, aber nur nach einer neuen Lesung, die den Entwurf unverändert zeigt. Ist er inzwischen
+ * geändert, gesendet, weg oder nicht lesbar, bleibt die Sicherung und steht in der Ausgabe.
+ */
+async function dropBackups(alle, { tokens, mailbox, fetchImpl }) {
+  for (const e of alle.filter((x) => x.status === DA && x.sicherung)) {
+    if (!await draftUnchanged({ token: tokens.compose, mailbox, draftId: e.entwurfId, messageId: e.nachrichtId, threadId: e.threadId, previousRaw: e.raw, fetchImpl })) continue;
+    removeBackup(e.sicherung);
+    delete e.sicherung;
+  }
 }
 
-/** Einen Entwurf löschen. true: weitermachen; false: Schluss. */
-async function deleteOne(e, { tokens, mailbox, probeDelaysMs, fetchImpl }) {
+/** Einen Entwurf löschen, wenn auch alle danach ausstehenden (`rest`) noch in der Liste stehen. true: weitermachen; false: Schluss. */
+async function deleteOne(e, rest, { tokens, mailbox, probeDelaysMs, fetchImpl, deleteImpl }) {
   try {
-    await deleteCheckedDraft({ token: tokens.compose, expectedMailbox: mailbox, draftId: e.entwurfId, messageId: e.nachrichtId, threadId: e.threadId, previousRaw: e.raw, fetchImpl });
+    const pending = rest.map((x) => ({ draftId: x.entwurfId, messageId: x.nachrichtId, threadId: x.threadId }));
+    await deleteCheckedDraft({ token: tokens.compose, expectedMailbox: mailbox, draftId: e.entwurfId, messageId: e.nachrichtId, threadId: e.threadId, previousRaw: e.raw, pending, fetchImpl, deleteImpl });
     e.status = WEG;
     return true;
   } catch (x) {
+    if (x?.fehlend) {
+      for (const r of rest) if (x.fehlend.includes(r.entwurfId)) r.grund = 'Entwurf steht nicht mehr so in der Entwurfsliste (inzwischen bearbeitet, gesendet oder gelöscht)';
+      return false;
+    }
     e.grund = meldung(x);
     if (x?.nichtsGeschrieben) return false;
   }
-  // Unklar (Abbruch, 5xx): nie ein zweites Löschen, nur nachlesen. „Noch da“ belegt nichts, Gmail kann noch daran arbeiten.
+  // Unklar (Abbruch, 5xx, Weiterleitung, Antwort nicht von Gmail): nie ein zweites Löschen, nur nachlesen. „Noch da“ belegt
+  // nichts, Gmail kann noch daran arbeiten.
   e.status = UNKLAR;
   const nach = await probe(async () => ({ ok: !await draftExists({ token: tokens.compose, mailbox, draftId: e.entwurfId, fetchImpl }) }), probeDelaysMs);
   if (!nach.ok) return false;
@@ -159,12 +177,13 @@ async function verify(alle, { tokens, mailbox, probeDelaysMs, fetchImpl }) {
 
 /**
  * @param {{ keyFile: string, mailbox: string, targets: ReturnType<typeof parseTargets>, apply?: boolean, backupDir: string,
- *   probeDelaysMs?: number[], fetchImpl?: typeof fetch }} o  ohne apply Probelauf
+ *   probeDelaysMs?: number[], fetchImpl?: typeof fetch, deleteImpl?: Function }} o  ohne apply Probelauf; fetchImpl nur
+ *   fürs Lesen, deleteImpl (Löschen, siehe deleteCheckedDraft) nur für Tests
  * @returns {Promise<{ probelauf: boolean, bestanden: boolean, postfach: string, geloescht: number, nichtGeloescht: number,
  *   unklar: number, entwuerfe: object[], gegenprobe?: object }>}  bestanden: Prüfung und Sicherung aller Entwürfe; wirft
  *   nicht für Fehler an einzelnen Entwürfen, sie stehen in `grund`
  */
-export async function deleteDraftMails({ keyFile, mailbox, targets, apply = false, backupDir, probeDelaysMs, fetchImpl = fetch }) {
+export async function deleteDraftMails({ keyFile, mailbox, targets, apply = false, backupDir, probeDelaysMs, fetchImpl = fetch, deleteImpl }) {
   const alle = targets.map((z) => ({ ...z, status: DA }));
   const loeschen = apply === true;
   if (loeschen && alle.some((e) => e.entwurfId == null || e.abdruck == null)) throw new AccessReadError('draft-delete: Stand aus dem Probelauf fehlt', { usage: true });
@@ -177,10 +196,10 @@ export async function deleteDraftMails({ keyFile, mailbox, targets, apply = fals
     const tokens = await checkAll(alle, { keyFile, mailbox, sperre, fetchImpl });
     bestanden = Boolean(tokens) && (!loeschen || backupAll(alle, { mailbox, backupDir }));
     if (loeschen && bestanden) {
-      for (const e of alle) if (!await deleteOne(e, { tokens, mailbox, probeDelaysMs, fetchImpl })) break;
-      dropBackups(alle);
-      if (alle.some((e) => e.status === WEG)) gegenprobe = await verify(alle, { tokens, mailbox, probeDelaysMs, fetchImpl });
+      for (const [i, e] of alle.entries()) if (!await deleteOne(e, alle.slice(i + 1), { tokens, mailbox, probeDelaysMs, fetchImpl, deleteImpl })) break;
     }
+    if (loeschen && tokens) await dropBackups(alle, { tokens, mailbox, fetchImpl });
+    if (alle.some((e) => e.status === WEG)) gegenprobe = await verify(alle, { tokens, mailbox, probeDelaysMs, fetchImpl });
   } finally {
     for (const freigeben of sperren.values()) await freigeben();
   }

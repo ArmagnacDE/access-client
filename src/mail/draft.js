@@ -1,13 +1,18 @@
 // Kern von access-mail als Funktion (S112 „Ein Mail-Weg für Sessions und Agenten“): EIN Entwurf in einem Postfach über
 // das delegierte Dienstkonto, optional als Antwort in den Verlauf einer Mail. Nutzen: der Befehl access-mail und
-// Werkzeuge, die ihren Schlüssel selbst tragen (OpenClaw mail_draft). Kein Senden: einziger Schreibweg ist
-// createCheckedDraft (drafts.create). Der Aufrufer konfiguriert den Gmail-Wächter (configureGmailGuard) vorher; die
-// Ausgangsmail einer Antwort geht durch ihn (Sicherheitsmails gesperrt).
+// Werkzeuge, die ihren Schlüssel selbst tragen (OpenClaw mail_draft). Kein Senden: Schreibwege sind nur
+// createCheckedDraft (drafts.create) und mit `replace` updateCheckedDraft (drafts.update). Der Aufrufer konfiguriert den
+// Gmail-Wächter (configureGmailGuard) vorher; Ausgangsmail und Verlauf gehen durch ihn (Sicherheitsmails gesperrt).
 
 import { getDelegatedToken } from '../google-auth.js';
-import { createCheckedDraft, emailOf, GMAIL_COMPOSE, GMAIL_READONLY, gmailGet, headerOf, msgIdList } from '../gmail.js';
+import { createCheckedDraft, emailOf, GMAIL_COMPOSE, GMAIL_READONLY, gmailGet, headerOf, msgIdList, updateCheckedDraft } from '../gmail.js';
 import { AccessReadError, delegationHint } from '../read/accounts.js';
+import {
+  attachmentNames, draftBackupDir, DraftExistsError, draftSummary, MESSAGE_ID_RE, probe, readDraftMessage, removeBackup, saveDraftBackup, threadDrafts,
+} from './existing-draft.js';
 import { buildQuote, withQuote } from './quote.js';
+
+export { DraftExistsError };
 
 // Prüfung je Eintrag (S112 N2, S244, S245 „Mail-Adressprüfung härten“). Ziel: was der Entwurf anzeigt, ist der echte
 // Empfänger. Eine Adresse mit Anzeigenamen „Name <adresse>“ bleibt nur, wenn der Name nichts vortäuschen kann; sonst
@@ -124,18 +129,63 @@ async function replyBase(keyFile, mailbox, id, fetchImpl, quote, quoteBuilder) {
 }
 
 /**
+ * Alten Entwurf `id` vor dem Ersetzen prüfen: liegt im Verlauf der Ausgangsmail, trägt DRAFT, hat genau diese
+ * Nachrichten-ID (sie wechselt bei jeder Bearbeitung), und kein Anhang ginge unbemerkt verloren. Schreibt nichts.
+ */
+async function checkReplace({ readToken, mailbox, threadId, verlauf, id, attachments, fetchImpl }) {
+  const vorhanden = verlauf.entwuerfe.map((e) => e.nachrichtId).join(', ') || 'keine';
+  const m = verlauf.messages.find((x) => x.id === id);
+  if (!m) throw new AccessReadError(`replace: Nachricht ${id} liegt nicht im Verlauf der Ausgangsmail oder wurde inzwischen bearbeitet (neue ID); nichts geändert. Entwürfe im Verlauf: ${vorhanden}`);
+  if (!verlauf.entwuerfe.some((e) => e.nachrichtId === id)) throw new AccessReadError(`replace: Nachricht ${id} ist kein Entwurf; nichts geändert. Entwürfe im Verlauf: ${vorhanden}`);
+  const voll = await readDraftMessage({ token: readToken, mailbox, id, threadId, format: 'full', fetchImpl });
+  const anhaenge = attachmentNames(voll);
+  if (anhaenge.length && !attachments.length) {
+    throw new AccessReadError(`replace: Der alte Entwurf hat Anhänge, die beim Ersetzen verloren gingen; nichts geändert. Mit --attach neu angeben: ${anhaenge.map((n) => n.slice(0, 80)).join(', ')}`);
+  }
+  return { ...draftSummary(voll), anhaenge };
+}
+
+/** Sichern, ersetzen, gegenprüfen. Ohne Sicherung kein schreibender Aufruf. */
+async function replaceDraft({ readToken, mailbox, threadId, alt, backupDir, probeDelaysMs, fetchImpl, ...draft }) {
+  const { raw } = await readDraftMessage({ token: readToken, mailbox, id: alt.nachrichtId, threadId, format: 'raw', fetchImpl });
+  const sicherung = saveDraftBackup({ dir: backupDir, mailbox, messageId: alt.nachrichtId, raw, nichts: 'nichts geändert' });
+  let r;
+  try {
+    r = await updateCheckedDraft({ ...draft, messageId: alt.nachrichtId, fetchImpl });
+  } catch (e) {
+    if (e?.nichtsGeschrieben) removeBackup(sicherung);
+    else e.message = `${e.message}. Sicherung des alten Entwurfs: ${sicherung}`;
+    throw e;
+  }
+  const gegenprobe = await probe(async () => {
+    const { entwuerfe } = await threadDrafts({ token: readToken, mailbox, threadId, fetchImpl });
+    return { ok: entwuerfe.length === 1 && entwuerfe[0].nachrichtId === r.messageId, entwuerfeImVerlauf: entwuerfe.map((e) => e.nachrichtId) };
+  }, probeDelaysMs);
+  return { ...r, ersetzt: { ...alt, sicherung }, gegenprobe };
+}
+
+/**
  * @param {{ keyFile: string, mailbox: string, to?: string|string[]|null, cc?: string|string[], subject?: string|null,
  *   text?: string, html?: string, replyTo?: string|null, quote?: boolean, attachments?: Array<{ filename, mime, bytes: Buffer }>,
- *   fetchImpl?: typeof fetch }} o  quote (Standard true): bei replyTo den Body der Ausgangsmail unten zitieren wie Gmail
+ *   replace?: string|null, backupDir?: string, probeDelaysMs?: number[], fetchImpl?: typeof fetch }} o
+ *   quote (Standard true): bei replyTo den Body der Ausgangsmail unten zitieren wie Gmail
  *   zitat in der Antwort: true, wenn das Zitat im Entwurf steht; scheitert nur sein Bau, false mit zitatGrund.
  *   quoteBuilder nur für Tests (Standard buildQuote).
- * @returns {Promise<{ postfach, entwurfId, verlauf, an, cc, betreff, anhaenge, zitat, zitatGrund?, link }>}
+ *   replace (nur mit replyTo): Nachrichten-ID des alten Entwurfs im selben Verlauf, den dieser hier ersetzt; der alte
+ *   wird vorher nach backupDir gesichert. Ohne replace wirft draftMail bei replyTo DraftExistsError, wenn im Verlauf schon
+ *   ein Entwurf liegt (nichts angelegt).
+ * @returns {Promise<{ postfach, entwurfId, nachrichtId, verlauf, an, cc, betreff, anhaenge, zitat, zitatGrund?, ersetzt?, gegenprobe?, link }>}
  */
-export async function draftMail({ keyFile, mailbox, to = null, cc = [], subject = null, text, html, replyTo = null, quote = true, attachments = [], fetchImpl = fetch, quoteBuilder = buildQuote }) {
+export async function draftMail({ keyFile, mailbox, to = null, cc = [], subject = null, text, html, replyTo = null, quote = true, attachments = [], replace = null, backupDir = draftBackupDir(), probeDelaysMs, fetchImpl = fetch, quoteBuilder = buildQuote }) {
   if (!keyFile || !mailbox) throw new Error('draftMail: keyFile und mailbox sind Pflicht');
   if ((typeof text === 'string') === (typeof html === 'string')) throw new AccessReadError('genau eins von text oder html', { usage: true });
   if (!replyTo && (!to || !subject)) throw new AccessReadError('to und subject sind Pflicht (oder replyTo)', { usage: true });
   if (subject != null && /[\r\n]/.test(subject)) throw new AccessReadError('subject: Zeilenumbruch nicht erlaubt', { usage: true });
+  if (replace != null) {
+    if (!replyTo) throw new AccessReadError('replace geht nur mit replyTo (Ausgangsmail im selben Verlauf)', { usage: true });
+    if (!MESSAGE_ID_RE.test(String(replace))) throw new AccessReadError('replace braucht genau eine Nachrichten-ID (die des alten Entwurfs)', { usage: true });
+    if (replace === replyTo) throw new AccessReadError('replace und replyTo nennen dieselbe Nachricht', { usage: true });
+  }
   let an = to != null ? addressList(to, 'to') : null;
   const kopie = addressList(cc ?? [], 'cc');
   let betreff = subject;
@@ -153,14 +203,27 @@ export async function draftMail({ keyFile, mailbox, to = null, cc = [], subject 
   }
   // auch ohne replyTo: „--to ,“ ergäbe sonst einen Entwurf ohne Empfänger (das Array ist truthy, Fable PR #19)
   if (!an.length) throw new AccessReadError(reply ? 'Ausgangsmail ohne Absender; to angeben' : 'to: keine Adresse', { usage: true });
-  const r = await createCheckedDraft({
+  // Je Verlauf ein Entwurf: Liegt schon einer da, wird er mit replace ersetzt, sonst nichts angelegt.
+  let readToken = null;
+  let alt = null;
+  if (reply) {
+    readToken = await token(keyFile, mailbox, GMAIL_READONLY, fetchImpl);
+    const verlauf = await threadDrafts({ token: readToken, mailbox, threadId: reply.threadId, fetchImpl });
+    if (replace != null) alt = await checkReplace({ readToken, mailbox, threadId: reply.threadId, verlauf, id: replace, attachments, fetchImpl });
+    else if (verlauf.entwuerfe.length) throw new DraftExistsError({ postfach: mailbox, verlauf: reply.threadId, entwuerfe: verlauf.entwuerfe });
+  }
+  const draft = {
     token: await token(keyFile, mailbox, GMAIL_COMPOSE, fetchImpl), expectedMailbox: mailbox, to: an, cc: kopie,
     subject: String(betreff).replace(/[\r\n]+/g, ' '), ...inhalt, attachments, reply, fetchImpl,
-  });
+  };
+  const r = alt
+    ? await replaceDraft({ ...draft, readToken, mailbox, threadId: reply.threadId, alt, backupDir, probeDelaysMs })
+    : await createCheckedDraft(draft);
   return {
-    postfach: r.mailbox, entwurfId: r.draftId, verlauf: r.threadId, an, cc: kopie, betreff,
+    postfach: r.mailbox, entwurfId: r.draftId, nachrichtId: r.messageId, verlauf: r.threadId, an, cc: kopie, betreff,
     anhaenge: attachments.map((a) => ({ datei: a.filename, bytes: a.bytes.length })),
     zitat, ...(zitatGrund ? { zitatGrund } : {}),
+    ...(alt ? { ersetzt: r.ersetzt, gegenprobe: r.gegenprobe } : {}),
     link: `https://mail.google.com/mail/?authuser=${encodeURIComponent(r.mailbox)}#drafts`,
   };
 }

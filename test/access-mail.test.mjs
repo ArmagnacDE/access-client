@@ -5,92 +5,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { generateKeyPairSync } from 'node:crypto';
-import { tmpDir } from './helpers/tmpdir.mjs';
+import { call, COMPOSE, DOM, draftCalls, google, KONFIG, rawOf, READONLY, scopesAngefragt, setup } from './helpers/google-mail-fake.mjs';
 import { run as runMail, USAGE as MAIL_USAGE } from '../src/mail/cli.js';
 import { run as runRead } from '../src/read/cli.js';
 import { validateConfig, resolveMailbox } from '../src/read/accounts.js';
-
-const A = 'https://www.googleapis.com/auth/';
-const COMPOSE = `${A}gmail.compose`;
-const READONLY = `${A}gmail.readonly`;
-const DOM = 'example.org';
-const KONFIG = {
-  accounts: { owner: { email: `owner@${DOM}`, token: 'token-read-owner.json' } },
-  filesAccount: 'owner',
-  gmailBlockedLabel: 'agent-no-read',
-  mailDelegation: { key: 'sa-mail-test.json', domains: [DOM] },
-};
-const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
-const SA = { type: 'service_account', client_email: 'mail-test@p.iam.gserviceaccount.com', private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }) };
-
-const claimsOf = (assertion) => JSON.parse(Buffer.from(String(assertion).split('.')[1], 'base64url').toString('utf8'));
-
-/** Google-Attrappe: Token-Endpunkt (Dienstkonto, JWT), Gmail profile/labels/messages/drafts. Echte Postfächer: boxes. */
-function google({ boxes = [`sascha@${DOM}`, `hello@${DOM}`, `mail@${DOM}`, `warehouse@${DOM}`], mails = {} } = {}) {
-  const log = [];
-  const tokens = new Map();
-  const f = async (url, init = {}) => {
-    const u = new URL(url);
-    const method = init.method ?? 'GET';
-    log.push({ method, url: String(url), host: u.host, path: decodeURIComponent(u.pathname), q: Object.fromEntries(u.searchParams), body: init.body });
-    const ok = (body, status = 200) => ({ ok: status < 400, status, json: async () => body });
-    if (u.host === 'oauth2.googleapis.com') {
-      const c = claimsOf(new URLSearchParams(String(init.body)).get('assertion'));
-      if (!boxes.includes(c.sub)) return ok({ error: 'invalid_grant', error_description: 'Invalid email or User ID' }, 400);
-      const at = `AT-${tokens.size + 1}`;
-      tokens.set(at, { sub: c.sub, scope: c.scope });
-      return ok({ access_token: at, expires_in: 3600, scope: c.scope, token_type: 'Bearer' });
-    }
-    const who = tokens.get(String(init.headers?.Authorization ?? '').replace('Bearer ', ''));
-    if (!who) return ok({ error: { message: 'unauthenticated' } }, 401);
-    if (u.host !== 'gmail.googleapis.com') return ok({ error: { message: 'unerwartet' } }, 500);
-    const [box, ...rest] = decodeURIComponent(u.pathname).split('/').slice(4);
-    if (box !== who.sub) return ok({ error: { message: 'Delegation denied' } }, 403);
-    const p = rest.join('/');
-    if (method === 'GET') {
-      if (p === 'profile') return ok({ emailAddress: who.sub });
-      if (!who.scope.includes('gmail.readonly')) return ok({ error: { message: 'Request had insufficient authentication scopes.' } }, 403);
-      if (p === 'labels') return ok({ labels: [{ id: 'INBOX', name: 'INBOX' }, { id: 'Label_S', name: 'agent-no-read' }] });
-      if (p === 'messages') return ok({ messages: Object.keys(mails).map((id) => ({ id, threadId: `t-${id}` })) });
-      const m = /^messages\/([^/]+)$/.exec(p);
-      if (m && mails[m[1]]) {
-        const x = mails[m[1]];
-        return ok({ id: m[1], threadId: `t-${m[1]}`, labelIds: x.labels, payload: { ...(u.searchParams.get('format') === 'full' ? x.body ?? {} : {}), headers: [...Object.entries(x.headers).map(([name, value]) => ({ name, value })), ...(u.searchParams.get('format') === 'full' ? x.body?.headers ?? [] : [])] } });
-      }
-      return ok({ error: { message: 'not found' } }, 404);
-    }
-    if (method === 'POST' && p === 'drafts') {
-      if (!who.scope.includes('gmail.compose')) return ok({ error: { message: 'insufficient scopes' } }, 403);
-      return ok({ id: 'r-123', message: { id: 'm-new', threadId: JSON.parse(init.body).message.threadId ?? 't-new' } });
-    }
-    return ok({ error: { message: `nicht in der Attrappe: ${method} ${p}` } }, 405);
-  };
-  f.log = log;
-  return f;
-}
-
-function setup(t, konfig = KONFIG) {
-  const dir = tmpDir('access-mail-', t);
-  const ablage = path.join(dir, 'ablage');
-  fs.mkdirSync(ablage);
-  fs.writeFileSync(path.join(dir, 'sa-mail-test.json'), JSON.stringify(SA), { mode: 0o600 });
-  const cfg = path.join(dir, 'read.json');
-  fs.writeFileSync(cfg, JSON.stringify({ downloadDirs: [ablage], ...konfig }));
-  return { dir, ablage, env: { ...process.env, GOOGLE_CONFIG_DIR: dir, ACCESS_READ_CONFIG: cfg } };
-}
-
-async function call(run, argv, deps) {
-  let out = ''; let err = '';
-  const code = await run(argv, { ...deps, stdout: { write: (s) => { out += s; } }, stderr: { write: (s) => { err += s; } } });
-  return { code, out, err, json: code === 0 ? JSON.parse(out) : null };
-}
-const draftCalls = (f) => f.log.filter((c) => c.method !== 'GET' && c.host === 'gmail.googleapis.com');
-const rawOf = (c) => Buffer.from(JSON.parse(c.body).message.raw, 'base64url').toString('utf8');
-const scopesAngefragt = (f) => f.log.filter((c) => c.host === 'oauth2.googleapis.com').map((c) => {
-  const k = claimsOf(new URLSearchParams(String(c.body)).get('assertion'));
-  return [k.sub, k.scope];
-});
 
 // ---------------------------------------------------------------------------------------------------------------
 // Konfiguration und Postfach-Auflösung
@@ -225,7 +143,11 @@ test('draft: Zeilenumbruch in Empfänger oder Betreff abgelehnt (keine fremden K
 test('Senden ist nicht erreichbar: kein Unterbefehl, keine Option, keine Anfrage führt zu einem Versand-Endpunkt', async (t) => {
   const { env, ablage } = setup(t);
   fs.writeFileSync(path.join(ablage, 'b.txt'), 'x');
-  const f = google({ mails: { abc123def: { labels: ['INBOX'], headers: { From: 'k@k.example', Subject: 'S', 'Message-ID': '<o@k.example>' } } } });
+  const f = google({ mails: {
+    abc123def: { labels: ['INBOX'], headers: { From: 'k@k.example', Subject: 'S', 'Message-ID': '<o@k.example>' } },
+    mit1: { labels: ['INBOX'], headers: { From: 'k@k.example', Subject: 'S', 'Message-ID': '<p@k.example>' }, thread: 't-1' },
+    alt1: { labels: ['DRAFT'], headers: { To: 'k@k.example', Subject: 'Re: S' }, thread: 't-1', draftId: 'r-1', raw: 'YWx0' },
+  } });
   const versuche = [
     ['send', '--from', 'hello', '--to', 'a@b.example', '--subject', 's', '--body', 'b'],
     ['draft', '--send', '--from', 'hello', '--to', 'a@b.example', '--subject', 's', '--body', 'b'],
@@ -239,27 +161,35 @@ test('Senden ist nicht erreichbar: kein Unterbefehl, keine Option, keine Anfrage
     ['update', 'r-123', '--send'],
     ['draft', '--from', 'hello', '--to', 'a@b.example', '--subject', 's', '--body-file', path.join(ablage, 'b.txt')],
     ['draft', '--from', 'hello', '--reply-to', 'abc123def', '--body', 'b'],
+    ['draft', '--from', 'hello', '--reply-to', 'abc123def', '--replace', 'send', '--body', 'b'],
+    ['draft', '--from', 'hello', '--reply-to', 'abc123def', '--replace', '../drafts/send', '--body', 'b'],
+    ['draft', '--from', 'hello', '--reply-to', 'mit1', '--replace', 'alt1', '--body', 'b'],
   ];
   for (const v of versuche) await call(runMail, v, { fetchImpl: f, env });
   for (const c of f.log) {
     assert.ok(!/\/send\b|sendas|%2fsend/i.test(c.url), `Versand-URL erreicht: ${c.method} ${c.url}`);
     if (c.host === 'gmail.googleapis.com' && c.method !== 'GET') {
-      assert.equal(c.method, 'POST', c.url);
-      assert.match(c.path, /^\/gmail\/v1\/users\/[^/]+@example\.org\/drafts$/, 'nur drafts.create');
+      assert.ok(['POST', 'PUT'].includes(c.method), `${c.method} ${c.url}`);
+      assert.match(c.path, c.method === 'POST' ? /^\/gmail\/v1\/users\/[^/]+@example\.org\/drafts$/ : /^\/gmail\/v1\/users\/[^/]+@example\.org\/drafts\/r-1$/, 'nur drafts.create und drafts.update');
     }
   }
-  assert.equal(draftCalls(f).length, 2, 'nur die zwei gültigen Entwürfe');
+  assert.deepEqual(draftCalls(f).map((c) => c.method), ['POST', 'POST', 'PUT'], 'nur die drei gültigen Aufrufe');
   assert.doesNotMatch(MAIL_USAGE, /\bsend\b/i);
 });
 
-test('access-mail kennt im Code nur drafts.create über createCheckedDraft (kein gmailPost, kein PUT/DELETE, kein Senden)', () => {
+test('access-mail schreibt im Code nur über createCheckedDraft und updateCheckedDraft (kein gmailPost, kein PUT/DELETE, kein Senden)', () => {
   const ROOT = path.resolve(import.meta.dirname, '..');
+  // Was src/mail aus gmail.js holt, steht hier als feste Liste: Jede weitere (schreibende) Funktion fällt auf
+  const GMAIL_ERLAUBT = ['configureGmailGuard', 'createCheckedDraft', 'updateCheckedDraft', 'emailOf', 'GMAIL_COMPOSE', 'GMAIL_READONLY', 'gmailGet', 'headerOf', 'messageText', 'msgIdList'];
   const dateien = [...fs.readdirSync(path.join(ROOT, 'src/mail')).map((f) => `src/mail/${f}`), 'bin/access-mail.mjs'];
   for (const d of dateien) {
     const src = fs.readFileSync(path.join(ROOT, d), 'utf8');
     for (const m of ['PUT', 'PATCH', 'DELETE']) assert.ok(!new RegExp(`['"\`]${m}['"\`]`).test(src), `${d}: ${m}`);
     const imp = [...src.matchAll(/import\s*\{([^}]*)\}\s*from\s*'([^']+)'/g)].flatMap((m) => m[1].split(',').map((x) => x.trim().split(/\s+as\s+/)[0]));
     for (const w of ['gmailPost', 'createDraft', 'readPortalCodeMails']) assert.ok(!imp.includes(w), `${d}: importiert ${w}`);
+    const ausGmail = [...src.matchAll(/import\s*\{([^}]*)\}\s*from\s*'[^']*\/gmail\.js'/g)].flatMap((m) => m[1].split(',').map((x) => x.trim().split(/\s+as\s+/)[0]).filter(Boolean));
+    for (const w of ausGmail) assert.ok(GMAIL_ERLAUBT.includes(w), `${d}: importiert ${w} aus gmail.js`);
+    assert.ok(!/import\s*\*|import\(/.test(src), `${d}: Sammel- oder dynamischer Import`);
     assert.ok(!/fetchImpl\(|globalThis\.fetch\(|\bfetch\(/.test(src.replace(/\/\/.*$/gm, '')), `${d}: eigener Netzaufruf`);
   }
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
@@ -521,6 +451,10 @@ test('S360: jeder Exit 2 von access-mail draft endet, bevor drafts.create aufger
     'Ausgangsmail ohne Absender': ['draft', '--from', 'hello', '--reply-to', 'ohneabs1', '--body', 'b'],
     'Ausgangsmail mit kaputtem Absender': ['draft', '--from', 'hello', '--reply-to', 'kaputt22', '--body', 'b'],
     'eigene Mail ohne To': ['draft', '--from', 'hello', '--reply-to', 'eigen333', '--body', 'b'],
+    '--replace ohne --reply-to': ['draft', ...neu, '--replace', 'alt1', '--body', 'b'],
+    '--replace mit Liste': ['draft', '--from', 'hello', '--reply-to', 'abc123def', '--replace', 'alt1,alt2', '--body', 'b'],
+    '--replace leer': ['draft', '--from', 'hello', '--reply-to', 'abc123def', '--replace=', '--body', 'b'],
+    '--replace ist die Ausgangsmail': ['draft', '--from', 'hello', '--reply-to', 'abc123def', '--replace', 'abc123def', '--body', 'b'],
   };
   const f = google({ mails });
   for (const [name, argv] of Object.entries(faelle)) {
@@ -605,7 +539,8 @@ test('S360: im Code steht keine usage-Prüfung hinter dem schreibenden Aufruf', 
   const USAGE_RE = /\busage\s*[:=]|\.usage\b/;
   const melde = (d, wo) => `${d}: usage-Prüfung nach ${wo}; mail-replies wertet Exit 2 als „nichts angelegt“ (README § access-mail, Exit-Vertrag)`;
   const draft = lies('src/mail/draft.js');
-  assert.doesNotMatch(danach(rumpf(draft, 'export async function draftMail(', 'draft.js'), 'createCheckedDraft(', 'draft.js'), USAGE_RE, melde('src/mail/draft.js', 'createCheckedDraft'));
+  for (const aufruf of ['createCheckedDraft(', 'replaceDraft(']) assert.doesNotMatch(danach(rumpf(draft, 'export async function draftMail(', 'draft.js'), aufruf, 'draft.js'), USAGE_RE, melde('src/mail/draft.js', aufruf));
+  assert.doesNotMatch(danach(rumpf(draft, 'async function replaceDraft(', 'draft.js'), 'updateCheckedDraft(', 'draft.js'), USAGE_RE, melde('src/mail/draft.js', 'updateCheckedDraft'));
   const cli = lies('src/mail/cli.js');
   assert.doesNotMatch(danach(rumpf(cli, 'async function cmdDraft(', 'cli.js'), 'draftMail(', 'cli.js'), USAGE_RE, melde('src/mail/cli.js', 'draftMail in cmdDraft'));
   const nachCmd = danach(rumpf(cli, 'export async function run(', 'cli.js'), 'await cmdDraft(', 'cli.js');
@@ -613,7 +548,7 @@ test('S360: im Code steht keine usage-Prüfung hinter dem schreibenden Aufruf', 
   assert.ok(k >= 0, 'src/mail/cli.js: run ruft cmdDraft im try auf');
   assert.doesNotMatch(nachCmd.slice(0, k), USAGE_RE, melde('src/mail/cli.js', 'cmdDraft in run'));
   // createCheckedDraft selbst: seine Fehler sind Exit 1
-  assert.doesNotMatch(rumpf(lies('src/gmail.js'), 'export async function createCheckedDraft(', 'gmail.js'), /\busage\b|AccessReadError/, `src/gmail.js: usage in createCheckedDraft; seine Fehler sind Exit 1 (README § access-mail, Exit-Vertrag)`);
+  for (const fn of ['createCheckedDraft', 'updateCheckedDraft']) assert.doesNotMatch(rumpf(lies('src/gmail.js'), `export async function ${fn}(`, 'gmail.js'), /\busage\b|AccessReadError/, `src/gmail.js: usage in ${fn}; seine Fehler sind Exit 1 (README § access-mail, Exit-Vertrag)`);
 });
 
 // ---------------------------------------------------------------------------------------------------------------

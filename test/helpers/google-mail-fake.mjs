@@ -8,7 +8,9 @@ import { tmpDir } from './tmpdir.mjs';
 const A = 'https://www.googleapis.com/auth/';
 export const COMPOSE = `${A}gmail.compose`;
 export const READONLY = `${A}gmail.readonly`;
-export const DOM = 'example.org';
+// Je Prozess eine eigene Domain: node --test startet die Testdateien nebeneinander, und die Sperre je Postfach und Verlauf
+// (thread-lock.js) gilt rechnerweit. Mit gleichen Namen sperrten sich zwei Dateien gegenseitig aus (CI zu e1ff4bc).
+export const DOM = `p${process.pid}.example.org`;
 export const KONFIG = {
   accounts: { owner: { email: `owner@${DOM}`, token: 'token-read-owner.json' } },
   filesAccount: 'owner',

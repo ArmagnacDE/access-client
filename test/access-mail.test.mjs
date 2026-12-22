@@ -23,7 +23,7 @@ test('mailDelegation: Schlüssel nur als Dateiname, Domains Pflicht; unbekannte 
 
 test('resolveMailbox: Kurzname, Adresse und Konto-Name der Domain → delegiert; fremde Domain abgelehnt', () => {
   const c = validateConfig(KONFIG);
-  assert.deepEqual([resolveMailbox(c, 'hello').email, resolveMailbox(c, 'Warehouse@Example.org').email, resolveMailbox(c, 'owner').email],
+  assert.deepEqual([resolveMailbox(c, 'hello').email, resolveMailbox(c, `Warehouse@${DOM.toUpperCase()}`).email, resolveMailbox(c, 'owner').email],
     [`hello@${DOM}`, `warehouse@${DOM}`, `owner@${DOM}`]);
   assert.equal(resolveMailbox(c, 'hello').kind, 'delegated');
   assert.equal(resolveMailbox(c, 'hello').file, 'sa-mail-test.json');
@@ -170,7 +170,7 @@ test('Senden ist nicht erreichbar: kein Unterbefehl, keine Option, keine Anfrage
     assert.ok(!/\/send\b|sendas|%2fsend/i.test(c.url), `Versand-URL erreicht: ${c.method} ${c.url}`);
     if (c.host === 'gmail.googleapis.com' && c.method !== 'GET') {
       assert.ok(['POST', 'PUT'].includes(c.method), `${c.method} ${c.url}`);
-      assert.match(c.path, c.method === 'POST' ? /^\/gmail\/v1\/users\/[^/]+@example\.org\/drafts$/ : /^\/gmail\/v1\/users\/[^/]+@example\.org\/drafts\/r-1$/, 'nur drafts.create und drafts.update');
+      assert.equal(c.path, `/gmail/v1/users/hello@${DOM}/drafts${c.method === 'POST' ? '' : '/r-1'}`, 'nur drafts.create und drafts.update');
     }
   }
   assert.deepEqual(draftCalls(f).map((c) => c.method), ['POST', 'POST', 'PUT'], 'nur die drei gültigen Aufrufe');

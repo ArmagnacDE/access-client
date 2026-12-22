@@ -432,18 +432,22 @@ test('Codex 4: zwei gleichzeitige Aufrufe zum selben Verlauf: genau ein Entwurf,
 test('Codex 4: Sperre gilt zwischen Prozessen, je Postfach und Verlauf; ein abgeschossener Halter blockiert nicht', async () => {
   const { lockThread } = await import('../src/mail/thread-lock.js');
   const url = new URL('../src/mail/thread-lock.js', import.meta.url).href;
-  const kind = spawn(process.execPath, ['--input-type=module', '-e', `const { lockThread } = await import(${JSON.stringify(url)}); await lockThread({ mailbox: 'A@x.example', threadId: 't-1' }); console.log('hält'); setInterval(() => {}, 1000);`], { stdio: ['ignore', 'pipe', 'inherit'] });
+  // Eigene Postfächer je Testprozess: Die Sperre gilt rechnerweit, ein zweiter Testlauf darf nicht hineinspielen
+  const [a, b] = [`a@${DOM}`, `b@${DOM}`];
+  const kind = spawn(process.execPath, ['--input-type=module', '-e', `const { lockThread } = await import(${JSON.stringify(url)}); await lockThread({ mailbox: ${JSON.stringify(a.toUpperCase())}, threadId: 't-1' }); console.log('hält'); setInterval(() => {}, 1000);`], { stdio: ['ignore', 'pipe', 'inherit'] });
   try {
-    await once(kind.stdout, 'data');
-    await assert.rejects(lockThread({ mailbox: 'a@x.example', threadId: 't-1' }), /anderer Aufruf.*nichts geschrieben/);
-    const frei = [await lockThread({ mailbox: 'a@x.example', threadId: 't-2' }), await lockThread({ mailbox: 'b@x.example', threadId: 't-1' })];
+    assert.equal(await Promise.race([once(kind.stdout, 'data').then(() => 'hält'), once(kind, 'exit').then(() => 'Kindprozess beendet')]), 'hält');
+    await assert.rejects(lockThread({ mailbox: a, threadId: 't-1' }), /anderer Aufruf.*nichts geschrieben/);
+    const frei = [await lockThread({ mailbox: a, threadId: 't-2' }), await lockThread({ mailbox: b, threadId: 't-1' })];
     for (const f of frei) await f();
   } finally {
-    const ende = once(kind, 'exit');
-    kind.kill('SIGKILL');
-    await ende;
+    if (kind.exitCode === null && kind.signalCode === null) {
+      const ende = once(kind, 'exit');
+      kind.kill('SIGKILL');
+      await ende;
+    }
   }
-  const f = await lockThread({ mailbox: 'a@x.example', threadId: 't-1' });
+  const f = await lockThread({ mailbox: a, threadId: 't-1' });
   await f();
 });
 

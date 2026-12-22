@@ -573,6 +573,13 @@ export function checkServiceDraftsGet({ draftId = null, params = {} }) {
 export async function serviceDraftsGet({ token, labelToken = token, mailbox, draftId = null, params = {}, fetchImpl = fetch }) {
   const q = checkServiceDraftsGet({ draftId, params });
   const j = await rawGet({ token, mailbox, path: q.path, params: q.params, fetchImpl });
+  // raw trägt Inhalt: die Nachricht des Entwurfs vorher durch den Wächter (Label und Merkmale der Sicherheitsmails),
+  // wie messages/<id> (Fable S560: ein Entwurf zu einer Code-Mail kam sonst über drafts/<id> heraus)
+  if (draftId != null && params.format === 'raw') {
+    const mid = j?.message?.id;
+    if (typeof mid !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(mid)) throw new GmailReadError('Gmail-Entwurf: Antwort ohne Nachrichten-ID; nichts gelesen');
+    await gmailGet({ token: labelToken, mailbox, path: `messages/${mid}`, params: { format: 'metadata', metadataHeaders: ['From', 'Subject'] }, fetchImpl });
+  }
   // Ein Entwurf mit Sperr-Label ist kein Entwurf mehr im Sinne der Hülle: nicht herausgeben
   if (draftId != null && guard && Array.isArray(j?.message?.labelIds) && j.message.labelIds.length) {
     const st = await labelState({ token: labelToken, mailbox, fetchImpl, timeoutMs: 20_000 });
@@ -786,7 +793,8 @@ const HISTORY_PARAMS = new Set(['startHistoryId', 'historyTypes', 'maxResults', 
 const paramError = (detail) => new GmailReadError(`Gmail: Parameter für history nicht erlaubt (${detail})`, { code: GMAIL_PARAM_NOT_ALLOWED });
 const idOf = (v) => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? String(v) : typeof v === 'string' ? v : null);
 
-function historyParams(params) {
+/** Parameter von history.list prüfen, ohne Netz (der Dienst ruft das vor dem Token-Abruf, Fable S560 B3). */
+export function historyParams(params) {
   if (!params || typeof params !== 'object' || Array.isArray(params)) throw paramError('kein Objekt');
   const out = {};
   for (const [k, v] of Object.entries(params)) {

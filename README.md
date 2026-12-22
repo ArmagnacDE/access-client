@@ -549,7 +549,8 @@ Einstellungen, watch, Batch und Upload gibt es dort nicht, auch nicht auf wörtl
 - **Wege im Dienst** (`src/mail-service/server.js`): `GET` profile, labels, history, messages (Suche, der Dienst hängt
   den Ausschluss selbst an), messages/<id>, messages/<id>/attachments/<id>, threads/<id> durch `gmailGet`; `GET drafts`
   (nur IDs, `fields` setzt der Dienst), `GET drafts/<id>` (`format` raw oder minimal); `POST drafts`, `PUT drafts/<id>`
-  (Rumpf genau `{ message: { raw, threadId? } }`, bei PUT dazu `id`); `DELETE drafts/<id>` höchstens
+  (Rumpf genau `{ message: { raw, threadId? } }`, bei PUT dazu `id`); `DELETE drafts/<id>` und `PUT drafts/<id>`
+  (Ersetzen überschreibt unwiederbringlich, zählt deshalb mit) zusammen höchstens
   `draftDeletes.perMinute` (1–5, Standard 5, Sascha 22.12.: höchstens 5 je Aufruf) je Socket und Minute und `perDay`
   (höchstens und Standard 50) je Tag, darüber 429; mit `StateDirectory=` der Unit übersteht der Zähler einen Neustart
   (`draft-deletes.json`, unlesbar heißt: nichts gelöscht). Nur Postfächer der konfigurierten Domains, nie `me`. Token je Anfrage mit genau
@@ -569,6 +570,8 @@ Einstellungen, watch, Batch und Upload gibt es dort nicht, auch nicht auf wörtl
   `ACCESS_MAIL_SERVICE` vor jeder Anfrage ab), `createDraft` (Postfach `me`), `gmail-setup` und
   `scripts/security-label.mjs` (Filter, Labels, Einstellungen) bekommen dort 403; sie laufen nur noch dort, wo der Schlüssel liegt (Einrichtung, Unraid `mail-draft-service/README.md`).
   `readPortalCodeMails` (Code-Mails trotz Sperre) gibt es über den Dienst nicht.
+- `GET drafts/<id>?format=raw` prüft die Nachricht des Entwurfs vorher wie `messages/<id>` (Label und Merkmale).
+  Lesewege reichen weitere Abfrageparameter an Google durch (nur mit `gmail.readonly`-Token; Fable S560 Hinweis, offen).
 - **Bewusst so gelassen** (Codex S560 H1, H4, H5): Client und Dienst prüfen beide mit dem Wächter (mehr Google-Abrufe
   je Lesen, dafür kein Weg am Dienst vorbei); der Client wartet beim Schreiben 30 s, Token-Abruf mit Wiederholung im
   Dienst kann länger dauern (dann meldet der Client „unklar, nicht wiederholen“ wie bei einem Abbruch); der Label-Cache

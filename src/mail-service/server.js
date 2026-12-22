@@ -17,7 +17,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { URL } from 'node:url';
-import { GmailBlockedError, GmailReadError, assertBalancedQuery, assertNoSend, checkServiceDraftsGet, gmailGet, gmailPost, serviceDraftDelete, serviceDraftsGet, GMAIL_COMPOSE, GMAIL_READONLY, GmailSendBlockedError } from '../gmail.js';
+import { GmailBlockedError, GmailReadError, assertBalancedQuery, assertNoSend, checkServiceDraftsGet, gmailGet, historyParams, gmailPost, serviceDraftDelete, serviceDraftsGet, GMAIL_COMPOSE, GMAIL_READONLY, GmailSendBlockedError } from '../gmail.js';
 
 const LABEL_RE = /^[a-z0-9-]{3,40}$/;
 const DOMAIN_RE = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/;
@@ -120,7 +120,11 @@ function deleteLimiter({ perMinute, perDay }, now, statePath = null) {
     if (roh != null) {
       let j;
       try { j = JSON.parse(roh); } catch { throw new Absage(503, 'Zähler für Löschungen kaputt; nichts gelöscht'); }
-      for (const [k, v] of Object.entries(j ?? {})) if (Array.isArray(v)) je.set(k, v.filter((x) => Number.isFinite(x)));
+      // falsche Form zählt wie kaputt, nie als leerer Zähler (Fable S560)
+      if (!j || typeof j !== 'object' || Array.isArray(j) || Object.values(j).some((v) => !Array.isArray(v) || v.some((x) => !Number.isFinite(x)))) {
+        throw new Absage(503, 'Zähler für Löschungen kaputt; nichts gelöscht');
+      }
+      for (const [k, v] of Object.entries(j)) je.set(k, v);
     }
     geladen = true;
   };
@@ -195,6 +199,9 @@ export function createMailService({ config, getToken, fetchImpl = fetch, deleteI
         if (Array.isArray(params.q)) throw new Absage(400, 'q nur einmal');
         try { assertBalancedQuery(params.q); } catch (e) { throw new Absage(400, e.message); }
       }
+      if (rest === 'history') {                                 // vor dem Token (Fable S560 B3)
+        try { historyParams(params); } catch (e) { throw new Absage(400, e.message); }
+      }
       const token = await getToken(info.mailbox, GMAIL_READONLY);
       return { status: 200, body: await gmailGet({ token, mailbox: info.mailbox, path: rest, params, fetchImpl }) };
     }
@@ -211,6 +218,8 @@ export function createMailService({ config, getToken, fetchImpl = fetch, deleteI
     if (Object.keys(params).length) throw new Absage(400, 'Entwürfe schreiben ohne Abfrageparameter');
     if ((method === 'POST' && !draftId) || (method === 'PUT' && draftId)) {
       const body = draftBody(await readBody(req), draftId);
+      // Ersetzen überschreibt einen Entwurf unwiederbringlich: zählt wie Löschen (Fable S560, Grenze 5/50 je Socket)
+      if (method === 'PUT' && !darfLoeschen(ctx.socket)) throw new Absage(429, `höchstens ${config.draftDeletes.perMinute} Entwürfe je Minute und ${config.draftDeletes.perDay} je Tag löschen oder ersetzen; nichts geändert`);
       const token = await getToken(info.mailbox, GMAIL_COMPOSE);
       const r = await gmailPost({ token, mailbox: info.mailbox, method, path: rest, body, fetchImpl });
       return { status: r.status, body: await r.json().catch(() => fehlerRumpf(502, 'Antwort von Gmail ohne JSON')) };

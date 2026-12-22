@@ -81,3 +81,8 @@ test('Systemd-Sockets: LISTEN_FDS ohne passende LISTEN_PID wird abgelehnt', asyn
   await assert.rejects(startMailService({ env: { CREDENTIALS_DIRECTORY: cred, MAIL_SERVICE_CONFIG: cfg, LISTEN_FDS: '1', LISTEN_PID: '1', LISTEN_FDNAMES: 'agents' } }), /LISTEN_PID/);
   await assert.rejects(startMailService({ env: { CREDENTIALS_DIRECTORY: cred, MAIL_SERVICE_CONFIG: cfg } }), /kein Socket/);
 });
+
+test('Fable: unter systemd ohne STATE_DIRECTORY kein Start (Löschzähler muss Neustarts überstehen)', async (t) => {
+  const { cred, cfg } = setup(t);
+  await assert.rejects(startMailService({ env: { CREDENTIALS_DIRECTORY: cred, MAIL_SERVICE_CONFIG: cfg, LISTEN_FDS: '1', LISTEN_PID: String(process.pid), LISTEN_FDNAMES: 'sascha' } }), /STATE_DIRECTORY/);
+});

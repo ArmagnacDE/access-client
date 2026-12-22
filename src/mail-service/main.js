@@ -72,6 +72,8 @@ export async function startMailService({ env = process.env, fetchImpl = fetch, e
   // Der Dienst selbst nie über einen Dienst: sonst fragte getDelegatedToken sich selbst
   if (env.ACCESS_MAIL_SERVICE) throw new Error('Mail-Entwurfsdienst: ACCESS_MAIL_SERVICE darf im Dienst nicht gesetzt sein');
   const sockets = socketsOf(env);
+  // unter systemd muss der Löschzähler Neustarts überstehen (Fable S560): ohne StateDirectory= kein Start
+  if (env.LISTEN_FDS && !env.STATE_DIRECTORY) throw new Error('Mail-Entwurfsdienst: STATE_DIRECTORY fehlt (StateDirectory= in der Unit)');
   const cfgPfad = env.MAIL_SERVICE_CONFIG || '/etc/mail-draft-service/config.json';
   let roh;
   try { roh = JSON.parse(fs.readFileSync(cfgPfad, 'utf8')); } catch (e) { throw new Error(`Mail-Entwurfsdienst: Konfiguration ${cfgPfad} nicht lesbar (${e?.code ?? 'kein JSON'})`); }

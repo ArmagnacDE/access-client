@@ -6,6 +6,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { google, DOM, SA_KEY, COMPOSE, READONLY } from './helpers/google-mail-fake.mjs';
@@ -266,5 +267,55 @@ test('B5: mail-guard bricht mit ACCESS_MAIL_SERVICE klar ab, ohne Anfrage', asyn
     { fetchImpl: async () => { rief++; return { ok: false, status: 401, json: async () => ({}) }; }, env: { ACCESS_MAIL_SERVICE: path.join(dir, 'x.sock') }, log: () => {}, err: (m) => { fehler += m; } });
   assert.equal(code, 1);
   assert.match(fehler, /Mail-Entwurfsdienst/);
+  assert.equal(rief, 0);
+});
+
+// --- Fable S560 (Prüfung der Fixes): je Fall ein Test, gegen bad7dfc rot -------------------------------------------
+
+test('Fable: Ersetzen zählt in die Grenze wie Löschen (kein unbegrenztes Überschreiben)', async (t) => {
+  const mails = { ...MAILS };
+  for (let i = 1; i <= 3; i++) mails[`e${i}`] = { labels: ['DRAFT'], headers: { To: 'x@example.com', Subject: `E${i}` }, raw: 'eA', draftId: `d${i}` };
+  const { sock, g } = await start(t, { mails, limits: { perMinute: 1, perDay: 1 } });
+  const raw = Buffer.from('To: x@example.com\r\nSubject: s\r\n\r\n').toString('base64url');
+  assert.equal((await roh(sock, 'PUT', U(BOX, 'drafts/d1'), { id: 'd1', message: { raw } })).status, 200);
+  assert.equal((await roh(sock, 'PUT', U(BOX, 'drafts/d2'), { id: 'd2', message: { raw } })).status, 429);
+  assert.equal((await roh(sock, 'DELETE', U(BOX, 'drafts/d3'))).status, 429);
+  assert.equal(gmailAufrufe(g).filter((c) => c.method === 'PUT' || c.method === 'DELETE').length, 1);
+});
+
+test('Fable: Entwurf zu einer Sicherheitsmail (Merkmale ohne Label) kommt über drafts/<id> nicht heraus', async (t) => {
+  const mails = { ...MAILS, c1: { labels: ['DRAFT'], headers: { From: 'no-reply@accounts.google.com', To: BOX, Subject: 'Sicherheitscode 123456' }, raw: Buffer.from('Code 123456').toString('base64url'), draftId: 'dc1' } };
+  const { sock } = await start(t, { mails });
+  const r = await roh(sock, 'GET', U(BOX, 'drafts/dc1?format=raw'));
+  assert.equal(r.status, 403, r.body);
+  assert.doesNotMatch(r.body, /MTIzNDU2|Q29kZS/);
+  assert.equal((await roh(sock, 'GET', U(BOX, 'drafts/dc1?format=minimal'))).status, 200);
+});
+
+test('Fable: history-Parameter werden vor dem Token geprüft', async (t) => {
+  const { sock, tokenRufe } = await start(t);
+  const r = await roh(sock, 'GET', U(BOX, 'history?labelId=x&startHistoryId=1'));
+  assert.equal(r.status, 400);
+  assert.deepEqual(tokenRufe, []);
+});
+
+test('Fable: Zählerdatei in falscher Form sperrt das Löschen (nie leerer Zähler)', async (t) => {
+  const dir = tmpDir('mail-service-zaehler-form-', t);
+  const statePath = path.join(dir, 'draft-deletes.json');
+  const mails = { ...MAILS, e1: { labels: ['DRAFT'], headers: { To: 'x@example.com', Subject: 'E1' }, raw: 'eA', draftId: 'd1' } };
+  for (const roh_ of ['null', '[]', '5', '{"sascha":"x"}', '{"sessions":[1,"a"]}']) {
+    fs.writeFileSync(statePath, roh_);
+    const { sock, g } = await start(t, { mails, statePath });
+    assert.equal((await roh(sock, 'DELETE', U(BOX, 'drafts/d1'))).status, 503, roh_);
+    assert.equal(gmailAufrufe(g).filter((c) => c.method === 'DELETE').length, 0, roh_);
+  }
+});
+
+test('Fable: gmail-setup und Filter-Aufräumen brechen mit dem Platzhalter klar ab, ohne Anfrage', async () => {
+  const { readMailSettings, planSecurityLabel } = await import('../src/gmail-setup.js');
+  let rief = 0;
+  const fetchImpl = async () => { rief++; return { ok: false, status: 401, json: async () => ({}) }; };
+  await assert.rejects(readMailSettings({ token: MAIL_SERVICE_TOKEN, mailbox: BOX, fetchImpl }), /Mail-Entwurfsdienst/);
+  await assert.rejects(planSecurityLabel({ labelsToken: MAIL_SERVICE_TOKEN, filtersToken: MAIL_SERVICE_TOKEN, mailbox: BOX, label: 'agent-no-read', fetchImpl }), /Mail-Entwurfsdienst/);
   assert.equal(rief, 0);
 });

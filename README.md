@@ -290,6 +290,11 @@ unter `~/.config/gsheets/` und das Sperr-Label, keine Geheimnisse:
   Scope (`gmail.readonly` zum Lesen, `gmail.compose` für Entwürfe). Ein Konto nur mit `email` (ohne `token`/`delegated`)
   ist dann ein reines Mail-Konto. Drive und Sheets bleiben bei den Konten. Aliase und Gruppen sind keine Postfächer
   (Google meldet `invalid_grant`).
+- Eigene Datei `draft-links.json` im selben Ordner (ab v1.16.0, optional): `{ "support@example.org": "https://app.example.org/drafts/" }`.
+  Führt eine eigene Oberfläche das Postfach, ist `link` in der Ausgabe von `access-mail draft` dieser Anfang plus die
+  Verlauf-ID des Entwurfs (`verlauf`), sonst wie bisher der Link auf die Entwürfe in Gmail. Volle Adresse (Groß- und
+  Kleinschreibung egal), `https`, am Ende `/` oder `-`, ohne Abfrage und Anker; `_doc` ist erlaubt. Kaputt: Exit 1 vor
+  jedem Netzzugriff. Ältere Versionen lesen die Datei nicht, ein Rückweg braucht darum keine andere Konfiguration.
 - Lese-Tokens **ohne** `gmail.metadata` erzeugen: Hat ein Token diesen Scope, lehnt Gmail Suche und `format=full` ab.
 
 ### Tokens erzeugen (ab v1.5.1)
@@ -543,6 +548,9 @@ mail-guard accept  --mailbox <adresse> --fingerprint "<abdruck>" [--state-dir <o
   `allowedScopes` (gemessen an der Token-Antwort, sonst per tokeninfo); neu `grantedScopesOf`, `assertScopesWithin`.
 - `op-vault`: das Präfix der zweiten Schreibweise ist Parameter (`schreibweisen(name, { prefix })`,
   `tresorSuche({ vaultGet, prefix })`); ohne Präfix gibt es nur die konfigurierte Schreibweise.
+- neu (v1.16.0) `link` in der Ausgabe von `access-mail draft` öffnet genau den Entwurf, wenn das Postfach in
+  `draft-links.json` steht; Bibliothek: `draftMail` mit `draftLinks` (S544, Sascha 22.12.2026). Feldname und Ausgabe
+  ohne Eintrag bleiben gleich.
 - neu (v1.15.0) `access-mail draft-delete`: genannte Entwürfe löschen, Probelauf mit fertigem Löschbefehl, Exit 4;
   `deleteCheckedDraft`, `checkedDraftId`, `draftExists`, `draftUnchanged`, `GmailReadError.notFound` (Sascha 22.12.2026, Thema 139).
 - neu (v1.14.1) `access-mail draft --replace` ohne `--reply-to` für einen Entwurf, der eine neue Mail ist und allein in

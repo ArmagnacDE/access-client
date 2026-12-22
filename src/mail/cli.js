@@ -20,6 +20,7 @@ import { configDir } from '../google-auth.js';
 import { configureGmailGuard } from '../gmail.js';
 import { AccessReadError, loadConfig, resolveMailbox } from '../read/accounts.js';
 import { COMMAND_MAX, deleteDraftMails, DELETE_MAX, parseTargets } from './delete.js';
+import { loadDraftLinks } from './draft-link.js';
 import { draftMail } from './draft.js';
 import { draftBackupDir, DraftExistsError, ReplaceMismatchError, ReplaceUnverifiedError } from './existing-draft.js';
 import { parseArgs, redact } from '../read/cli.js';
@@ -160,6 +161,7 @@ async function cmdDraft(opt, config, deps) {
   if (!opt['reply-to'] && (!opt.to || !opt.subject)) throw new AccessReadError('draft braucht --to und --subject (oder --reply-to)', { usage: true });
   if (opt.subject != null && /[\r\n]/.test(opt.subject)) throw new AccessReadError('--subject: Zeilenumbruch nicht erlaubt', { usage: true });
   const box = delegatedMailbox(opt.from, config, deps.env);
+  const draftLinks = loadDraftLinks({ env: deps.env });
   // Dateien zuerst prüfen und lesen, dann erst Netz.
   const body = opt.body != null ? String(opt.body) : readInput(opt['body-file'], config.downloadDirs, BODY_MAX, '--body-file').toString('utf8');
   const attach = opt.attach ?? [];
@@ -169,7 +171,7 @@ async function cmdDraft(opt, config, deps) {
     ...box,
     to: opt.to ?? null, cc: opt.cc ?? null, subject: opt.subject ?? null, ...(opt.html ? { html: body } : { text: body }),
     replyTo: opt['reply-to'] ?? null, quote: !opt['no-quote'], attachments,
-    replace: opt.replace ?? null, backupDir: draftBackupDir(deps.env), probeDelaysMs: deps.probeDelaysMs, fetchImpl: deps.fetchImpl,
+    replace: opt.replace ?? null, backupDir: draftBackupDir(deps.env), probeDelaysMs: deps.probeDelaysMs, draftLinks, fetchImpl: deps.fetchImpl,
   });
 }
 

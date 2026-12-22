@@ -13,8 +13,11 @@ import { redact } from '../read/cli.js';
 import { completeMime, draftSummary, mailToken, MESSAGE_ID_RE, probe, readDraftMessage, removeBackup, saveDraftBackup, threadDrafts } from './existing-draft.js';
 import { lockThread } from './thread-lock.js';
 
-/** Höchstens so viele Entwürfe je Aufruf. */
-export const DELETE_MAX = 20;
+/**
+ * Höchstens so viele Entwürfe je Aufruf: Die Rückfrage vor dem Löschen zeigt den ganzen Befehl, und sie fasst nur 512
+ * Zeichen samt ihrem festen Text (Leno 22.12.2026). Test: „Löschbefehl passt in die Rückfrage“.
+ */
+export const DELETE_MAX = 5;
 export const WEG = 'gelöscht';
 export const DA = 'nicht gelöscht';
 export const UNKLAR = 'unklar';

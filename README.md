@@ -22,7 +22,7 @@ Abweichungen stehen unter „Änderungen gegenüber der Herkunft“.
 | `access-client/security-mail` | Merkmale von Sicherheitsmails (Betreffe, Absender): eine Liste für Gmail-Filter und Wächter (ab v1.3.0) |
 | `access-client/gmail-setup` | Sperr-Label und Filter je Postfach anlegen, nur Fehlendes, nie löschen (ab v1.3.0) |
 | `access-client/mail-guard` | Mail-Wächter: Filter, Weiterleitungen und Delegierungen gegen den gesicherten Stand, Gesendete mit unbekanntem Client, 2FA-Mails ohne Sperr-Label; nur lesend, dazu der Befehl `mail-guard` (ab v1.4.0) |
-| `access-client/mail` | `draftMail`: ein Mail-Entwurf über das delegierte Dienstkonto, auch als Antwort in einen Verlauf, ab v1.14.0 mit `replace` anstelle eines vorhandenen Entwurfs; der Kern von `access-mail` (ab v1.3.0) |
+| `access-client/mail` | `draftMail`: ein Mail-Entwurf über das delegierte Dienstkonto, auch als Antwort in einen Verlauf, ab v1.14.0 mit `replace` anstelle eines vorhandenen Entwurfs (ab v1.14.1 auch einer neuen Mail ohne Ausgangsmail); der Kern von `access-mail` (ab v1.3.0) |
 | `access-client/read/google` | nur lesende Drive- und Sheets-Aufrufe mit übergebenem Token (nur GET auf feste Pfade), dieselben, die `access-read` nutzt; für Werkzeuge, die ihr Token selbst holen, z. B. OpenClaw-Lesewerkzeuge (ab v1.2.0) |
 
 Im Repo liegen keine Zugangsdaten. Google-Credentials erwartet das Paket unter `~/.config/gsheets/` (ersetzbar mit
@@ -85,7 +85,8 @@ export * from 'access-client/gmail';
   PUT wird der eine Entwurf noch einmal gelesen und mit `previousRaw` verglichen, der gesicherten Fassung: Eine von Hand
   weitergeschriebene bleibt stehen, auch wenn Gmail die Nachrichten-ID nicht gewechselt hätte. Der Inhalt verlässt die
   Prüfung nicht. Die alte Fassung ist nach dem PUT weg; sichern muss der Aufrufer (`draftMail` tut es). `gmailGet` lässt
-  `drafts` weiter nicht zu.
+  `drafts` weiter nicht zu. Für einen Entwurf, der allein in seinem Verlauf liegt, ab v1.14.1 `standaloneThreadId` statt
+  `reply`: Dann darf die Antwort einen anderen Verlauf nennen (`threadId` im Ergebnis), mit `reply` bleibt das ein Fehler.
 
 ## Dienstkonto-Token: Wiederholung bei vorübergehenden Fehlern (ab v1.12.0)
 
@@ -322,6 +323,7 @@ den Versionskommentar in mail-replies.mjs nachziehen.
 ```
 access-mail draft --from <postfach> --to <adresse>[,…] --subject <betreff> (--body <text> | --body-file <datei>)
                   [--cc <adresse>[,…]] [--html] [--attach <datei>]…
+                  [--replace <nachrichten-id des alten Entwurfs>]
 access-mail draft --from <postfach> --reply-to <mail-id> (--body … | --body-file …) [--to …] [--subject …] [--no-quote]
                   [--replace <nachrichten-id des alten Entwurfs>]
 ```
@@ -358,7 +360,7 @@ access-mail draft --from <postfach> --reply-to <mail-id> (--body … | --body-fi
   bzw. je Container: Rufen zwei Rechner im selben Augenblick denselben Verlauf auf, können weiter zwei Entwürfe entstehen.
 - **`--replace <nachrichten-id>` (ab v1.14.0):** ersetzt genau diesen Entwurf. Alles Folgende wird vor dem Schreiben
   geprüft; passt etwas nicht, ist nichts geändert (Exit 1):
-  - Er liegt im Verlauf der Ausgangsmail, trägt `DRAFT` und hat noch diese Nachrichten-ID.
+  - Er liegt im Verlauf der Ausgangsmail (ohne `--reply-to`: siehe unten), trägt `DRAFT` und hat noch diese Nachrichten-ID.
   - Hat er Anhänge oder eingebettete Bilder und der Aufruf kein `--attach`: Abbruch mit den Namen, denn sie gingen verloren.
   - Weichen seine Empfänger ab: Abbruch, `abweichungen` in der Ausgabe nennt sie. Bewusst entscheiden: `--to`, `--cc`,
     `--cc ''` für ohne Kopie (Bibliothek: `to`, `cc`, `cc: []`). Für Bcc und einen anderen Absender als das Postfach (auch
@@ -379,6 +381,15 @@ access-mail draft --from <postfach> --reply-to <mail-id> (--body … | --body-fi
   die neuen (dass die Nachrichten-ID bei jeder Änderung wechselt, ist beobachtet, aber von Google nicht zugesichert). Nur
   dann Exit 0 mit `ersetzt` (samt Pfad `sicherung`) und `gegenprobe`. Nicht bestanden, nicht lesbar oder die Antwort auf das
   Schreiben unklar: **Exit 1** mit dem Pfad der Sicherung und „NICHT wiederholen, erst im Postfach nachsehen“.
+- **`--replace` ohne `--reply-to` (ab v1.14.1):** für einen Entwurf, der eine neue Mail ist, also keine Ausgangsmail hat.
+  `--to` und `--subject` sind Pflicht (sonst Exit 2 vor jedem Netzzugriff), zitiert wird nichts, der Betreff darf sich
+  ändern. Den Verlauf liest der Befehl aus dem alten Entwurf. Liegt darin irgendeine andere Nachricht (empfangen, gesendet,
+  ein zweiter Entwurf, auch im Papierkorb), ist nichts geändert (Exit 1), und die Meldung nennt ihre IDs: Für eine Antwort
+  gehört `--reply-to` dazu. Ebenso, wenn der Entwurf Antwort-Kopfzeilen trägt (Ausgangsmail gelöscht). Alle übrigen Prüfungen, die Sperre, die Sicherung und die Gegenprobe gelten wie oben.
+  **Verlauf:** Ob Gmail den Verlauf eines alleinstehenden Entwurfs beim Ersetzen behält, vor allem mit neuem Betreff, ist
+  nicht belegt. Nennt die Antwort dieselbe Entwurfs-ID, aber einen anderen Verlauf, läuft die Gegenprobe dort, und
+  zusätzlich darf die alte Nachricht nicht mehr als Entwurf daliegen (`gegenprobe.alterEntwurfWeg`); `verlauf` in der
+  Ausgabe ist dann der neue. Mit `--reply-to` bleibt ein anderer Verlauf ein Fehler. Bibliothek: `replace` ohne `replyTo`.
 - **Update (v1.14.0) für Aufrufer der Bibliothek:** `draftMail` mit `replyTo` wirft jetzt `DraftExistsError`
   (`entwuerfe`), wenn im Verlauf schon ein Entwurf liegt, etwa im Unraid-Werkzeug `mail_draft`. Ersetzen: `replace`
   (optional `backupDir`); dann wirft es auch `ReplaceMismatchError` (`abweichungen`, nichts geändert) und
@@ -490,6 +501,9 @@ mail-guard accept  --mailbox <adresse> --fingerprint "<abdruck>" [--state-dir <o
   `allowedScopes` (gemessen an der Token-Antwort, sonst per tokeninfo); neu `grantedScopesOf`, `assertScopesWithin`.
 - `op-vault`: das Präfix der zweiten Schreibweise ist Parameter (`schreibweisen(name, { prefix })`,
   `tresorSuche({ vaultGet, prefix })`); ohne Präfix gibt es nur die konfigurierte Schreibweise.
+- neu (v1.14.1) `access-mail draft --replace` ohne `--reply-to` für einen Entwurf, der eine neue Mail ist und allein in
+  seinem Verlauf liegt; `updateCheckedDraft` mit `standaloneThreadId` und `beforeCheck` (Nina 22.12.2026). Was wie eine
+  Antwort aussieht (Antwort-Kopfzeilen, Betreff mit Re/Aw, Zitat), bleibt unverändert und wird in Gmail bearbeitet.
 - neu (v1.14.0) ein Entwurf je Verlauf: `access-mail draft --replace`, Exit 3, `updateCheckedDraft`, `resolveDraftId`;
   Sperre je Verlauf (`thread-lock.js`); die Ausgabe nennt zusätzlich `nachrichtId` (Sascha 22.12.2026, Thema 139).
 - gehärtet (v1.11.0) `access-mail draft` / `draftMail` (S245 „Mail-Adressprüfung härten“): ein Anzeigename, der nur

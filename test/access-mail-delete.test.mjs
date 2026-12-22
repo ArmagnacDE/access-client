@@ -8,6 +8,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { call, COMPOSE, DOM, draftCalls, google, KONFIG, READONLY, scopesAngefragt, setup } from './helpers/google-mail-fake.mjs';
 import { run as runMail } from '../src/mail/cli.js';
+import { DELETE_MAX } from '../src/mail/delete.js';
 import * as gmail from '../src/gmail.js';
 
 const FROM = `hello@${DOM}`;
@@ -252,13 +253,13 @@ test('fehlender oder kaputter Stand, --message mit --delete, Kurzname, andere Sc
   assert.equal(f.log.length, 0);
 });
 
-test('Obergrenze 20 und doppelte Angaben: Exit 2, kein Netzzugriff; genau 20 gehen', async (t) => {
+test('Obergrenze 5 und doppelte Angaben: Exit 2, kein Netzzugriff; genau 5 gehen', async (t) => {
   const { env } = setup(t);
   const n = Array.from({ length: 21 }, (_, i) => i + 1);
   const f = google({ mails: Object.fromEntries(n.map((i) => [`alt${i}`, entwurf(i)])) });
   for (const [argv, muster] of [
-    [loeschen(...n), /höchstens 20/],
-    [['draft-delete', '--from', 'hello', ...n.flatMap((i) => ['--message', `alt${i}`])], /höchstens 20/],
+    [loeschen(...n), /höchstens 5/],
+    [['draft-delete', '--from', 'hello', ...n.flatMap((i) => ['--message', `alt${i}`])], /höchstens 5/],
     [loeschen(1, 2, 1), /doppelt/],
     [loeschen(1, `r-1@alt2.${hash('x')}`), /doppelt/],
     [loeschen(1, `r-2@alt1.${hash('x')}`), /doppelt/],
@@ -269,9 +270,9 @@ test('Obergrenze 20 und doppelte Angaben: Exit 2, kein Netzzugriff; genau 20 geh
     assert.match(r.err.split('\n')[0], muster);
   }
   assert.equal(f.log.length, 0);
-  const r = await call(runMail, loeschen(...n.slice(0, 20)), { fetchImpl: f, env });
+  const r = await call(runMail, loeschen(...n.slice(0, 5)), { fetchImpl: f, env });
   assert.equal(r.code, 0, r.err);
-  assert.equal(draftCalls(f).length, 20);
+  assert.equal(draftCalls(f).length, 5);
 });
 
 test('falsches Postfach: Entwurf liegt woanders oder Token gehört einem anderen → Exit 4, nichts gelöscht; außerhalb der Mail-Delegierung → Exit 1 ohne Netz', async (t) => {
@@ -411,4 +412,13 @@ test('unvollständiger Entwurf fällt schon im Probelauf auf: kein Löschbefehl,
   assert.equal(r.code, 4, r.err);
   assert.match(r.json.entwuerfe[0].grund, /Sicherung nicht möglich/);
   assert.equal(r.json.loeschbefehl, undefined);
+});
+
+test('Löschbefehl passt in die Rückfrage: 5 Entwürfe, längste Adresse und fester Text der Rückfrage unter 512 Zeichen', () => {
+  // Längen wie am echten Gmail: Entwurfs-ID „r“ mit bis zu 20 Zeichen Zahl (auch negativ), Nachrichten-ID 16 Hex, Abdruck 12 Hex
+  const stand = `r-${'9'.repeat(19)}@${'f'.repeat(16)}.${'a'.repeat(12)}`;
+  const adresse = 'warehouse@armagnac.de';
+  const befehl = ['access-mail', 'draft-delete', '--from', adresse, ...Array.from({ length: DELETE_MAX }, () => ['--draft', stand]).flat(), '--delete'].join(' ');
+  const FESTER_TEXT = 120; // Reserve; mit dem Text aus S530 (live-write-guard) abgleichen, bevor v1.15.0 installiert wird
+  assert.ok(befehl.length + FESTER_TEXT <= 512, `${befehl.length} + ${FESTER_TEXT}`);
 });

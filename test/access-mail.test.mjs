@@ -172,6 +172,7 @@ test('Senden ist nicht erreichbar: kein Unterbefehl, keine Option, keine Anfrage
     ['draft-delete', '--from', 'hello', '--message', 'weg1', '--send'],
     ['draft-delete', '--from', 'hello', '--message', 'weg1', '--delete'],
     ...['send@weg1', 'r-2/../send@weg1', 'r-2@send', 'r-2@abc123def', 'r-2@weg1'].map((d) => ['draft-delete', '--from', `hello@${DOM}`, '--draft', `${d}.${STAND}`, '--delete']),
+    ['draft', '--from', 'hello', '--to', 'a@b.example', '--subject', 's', '--replace', '../drafts/send', '--body', 'b'],
   ];
   for (const v of versuche) await call(runMail, v, { fetchImpl: f, env });
   for (const c of f.log) {
@@ -462,7 +463,8 @@ test('S360: jeder Exit 2 von access-mail draft endet, bevor drafts.create aufger
     'eigene Mail ohne To': ['draft', '--from', 'hello', '--reply-to', 'eigen333', '--body', 'b'],
     '--delete bei draft': ['draft', ...neu, '--body', 'b', '--delete'],
     '--message bei draft': ['draft', ...neu, '--body', 'b', '--message', 'alt1'],
-    '--replace ohne --reply-to': ['draft', ...neu, '--replace', 'alt1', '--body', 'b'],
+    '--replace ohne --reply-to und ohne --subject': ['draft', '--from', 'hello', '--to', 'a@b.example', '--replace', 'alt1', '--body', 'b'],
+    '--replace ohne --reply-to und ohne --to': ['draft', '--from', 'hello', '--subject', 's', '--replace', 'alt1', '--body', 'b'],
     '--replace mit Liste': ['draft', '--from', 'hello', '--reply-to', 'abc123def', '--replace', 'alt1,alt2', '--body', 'b'],
     '--replace leer': ['draft', '--from', 'hello', '--reply-to', 'abc123def', '--replace=', '--body', 'b'],
     '--replace ist die Ausgangsmail': ['draft', '--from', 'hello', '--reply-to', 'abc123def', '--replace', 'abc123def', '--body', 'b'],

@@ -279,7 +279,7 @@ async function assertProfile({ token, want, fetchImpl, nichts }) {
  * genau diesem Postfach. `nichts` = Ende der Meldung („nichts angelegt“ / „nichts geändert“). Schreibt nichts.
  * @returns {Promise<{ want: string, message: { raw: string, threadId?: string } }>}
  */
-async function checkedDraftMessage({ token, expectedMailbox, to, subject, html, text, attachments = [], cc, reply = null, fetchImpl, nichts }) {
+async function checkedDraftMessage({ token, expectedMailbox, to, subject, html, text, attachments, cc, reply, fetchImpl, nichts }) {
   const want = wantedMailbox(expectedMailbox);
   if (!to || !subject || (typeof html === 'string') === (typeof text === 'string')) throw new Error('Gmail-Entwurf: to, subject und genau eins von html oder text sind Pflicht');
   // Kein Zeilenumbruch in Kopfzeilen: sonst entstünden fremde Kopfzeilen im Entwurf (z. B. ein Bcc aus dem Betreff).
@@ -301,9 +301,8 @@ async function checkedDraftMessage({ token, expectedMailbox, to, subject, html, 
  * zweiter Versuch ergäbe dann zwei Entwürfe. Der Fehler sagt das, der Aufrufer prüft im Postfach statt zu wiederholen.
  * @returns {Promise<{ draftId: string, messageId: string|null, threadId: string|null, mailbox: string }>}
  */
-export async function createCheckedDraft({ fetchImpl = fetch, ...o }) {
-  const { token } = o;
-  const { want, message } = await checkedDraftMessage({ ...o, fetchImpl, nichts: 'nichts angelegt' });
+export async function createCheckedDraft({ token, expectedMailbox, to, subject, html, text, attachments = [], cc, reply = null, fetchImpl = fetch }) {
+  const { want, message } = await checkedDraftMessage({ token, expectedMailbox, to, subject, html, text, attachments, cc, reply, fetchImpl, nichts: 'nichts angelegt' });
   let res;
   try {
     res = await gmailPost({ token, mailbox: want, path: 'drafts', body: { message }, fetchImpl });
@@ -325,9 +324,9 @@ const DRAFT_LIST_FIELDS = 'drafts(id,message(id,threadId)),nextPageToken';
 const DRAFT_LIST_PAGES = 20; // je 500 Entwürfe; darüber Abbruch statt halber Suche
 
 /**
- * Entwurfs-ID zur Nachrichten-ID eines Entwurfs. Gmail vergibt bei jeder Bearbeitung eine neue Nachrichten-ID; ein
- * Treffer belegt also auch, dass der Entwurf seit dem Lesen nicht verändert wurde. Bei 0 oder mehr als 1 Treffer, einem
- * anderen Verlauf oder einer kaputten Antwort: Fehler. Schreibt nichts.
+ * Entwurfs-ID zur Nachrichten-ID eines Entwurfs. Bei 0 oder mehr als 1 Treffer, einem anderen Verlauf oder einer
+ * kaputten Antwort: Fehler. Schreibt nichts. Dass die Nachrichten-ID bei jeder Bearbeitung wechselt, ist am echten Gmail
+ * beobachtet, im API-Schema aber nicht zugesichert; ob der Entwurf unverändert ist, prüft assertDraftUnchanged.
  * @returns {Promise<string>}
  */
 export async function resolveDraftId({ token, mailbox, messageId, threadId, fetchImpl = fetch }) {
@@ -352,20 +351,42 @@ export async function resolveDraftId({ token, mailbox, messageId, threadId, fetc
   return treffer[0].id;
 }
 
+/** Nur für die Prüfung direkt vor dem Schreiben; der Inhalt verlässt die Funktion darunter nicht. */
+const DRAFT_CHECK_FIELDS = 'id,message(id,threadId,labelIds,raw)';
+
 /**
- * Genau einen vorhandenen Entwurf ersetzen (drafts.update, PUT drafts/<id>), nie senden, nie löschen. `messageId` ist
- * die Nachrichten-ID der Fassung, die ersetzt werden soll; die Entwurfs-ID wird unmittelbar vor dem PUT aufgelöst, damit
- * eine inzwischen von Hand weitergeschriebene Fassung nicht überschrieben wird. Prüfungen und Umgang mit unklarem
- * Ausgang wie createCheckedDraft (kein zweiter Versuch). Die alte Fassung ist danach weg: vorher sichern (Aufrufer).
- * Ist sicher nichts geschrieben (Fehler vor dem PUT oder Absage 4xx), trägt der Fehler `nichtsGeschrieben: true`.
- * @returns {Promise<{ draftId: string, messageId: string|null, threadId: string|null, mailbox: string }>}
+ * Letzte Prüfung vor einem schreibenden Aufruf auf drafts/<id>: Ist der Entwurf noch genau die Fassung `previousRaw`
+ * (raw der gesicherten Nachricht)? Verglichen werden Entwurfs-ID, Nachrichten-ID, Verlauf, Label und die Bytes, in einem
+ * Abruf. Gibt nichts zurück; `previousRaw` kam vorher durch den Wächter (gmailGet), Neues wird nicht herausgegeben.
+ * Zwischen dieser Prüfung und dem Schreiben bleibt eine kleine Lücke: Die Gmail-API kennt keine Vorbedingung (etag).
  */
-export async function updateCheckedDraft({ messageId, fetchImpl = fetch, ...o }) {
-  const { token, reply } = o;
+async function assertDraftUnchanged({ token, mailbox, draftId, messageId, threadId, previousRaw, fetchImpl }) {
+  const d = await rawGet({ token, mailbox, path: `drafts/${draftId}`, params: { format: 'raw', fields: DRAFT_CHECK_FIELDS }, fetchImpl, timeoutMs: 60_000 });
+  const m = d.message;
+  const labels = Array.isArray(m?.labelIds) ? m.labelIds : [];
+  const gleich = d.id === draftId && m?.id === messageId && m.threadId === threadId && labels.includes('DRAFT') && !labels.includes('TRASH')
+    && typeof m.raw === 'string' && Buffer.from(m.raw, 'base64url').equals(Buffer.from(previousRaw, 'base64url'));
+  if (!gleich) throw new Error('Gmail-Entwurf: Entwurf wurde seit dem Lesen geändert, gesendet oder verschoben');
+}
+
+/**
+ * Genau einen vorhandenen Entwurf ersetzen (drafts.update, PUT drafts/<id>), nie senden, nie löschen. `messageId` und
+ * `previousRaw` (raw aus messages.get, die gesicherte Fassung) beschreiben, was ersetzt werden soll; direkt vor dem PUT
+ * wird der Entwurf damit verglichen, damit eine von Hand weitergeschriebene Fassung nicht überschrieben wird (Restlücke
+ * siehe assertDraftUnchanged). Prüfungen und Umgang mit unklarem Ausgang wie createCheckedDraft (kein zweiter Versuch).
+ * Die alte Fassung ist danach weg: vorher sichern (Aufrufer). Die Antwort muss Entwurfs-ID, Verlauf und eine gültige
+ * Nachrichten-ID bestätigen. Ist sicher nichts geschrieben (Fehler vor dem PUT oder Absage 4xx), trägt der Fehler
+ * `nichtsGeschrieben: true`.
+ * @returns {Promise<{ draftId: string, messageId: string, threadId: string, mailbox: string }>}
+ */
+export async function updateCheckedDraft({ token, expectedMailbox, messageId, previousRaw, to, subject, html, text, attachments = [], cc, reply = null, fetchImpl = fetch }) {
+  const threadId = reply?.threadId;
   let want; let message; let draftId;
   try {
-    ({ want, message } = await checkedDraftMessage({ ...o, fetchImpl, nichts: 'nichts geändert' }));
-    draftId = await resolveDraftId({ token, mailbox: want, messageId, threadId: reply?.threadId, fetchImpl });
+    if (typeof previousRaw !== 'string' || !previousRaw) throw new Error('Gmail-Entwurf: previousRaw (gesicherte Fassung) fehlt');
+    ({ want, message } = await checkedDraftMessage({ token, expectedMailbox, to, subject, html, text, attachments, cc, reply, fetchImpl, nichts: 'nichts geändert' }));
+    draftId = await resolveDraftId({ token, mailbox: want, messageId, threadId, fetchImpl });
+    await assertDraftUnchanged({ token, mailbox: want, draftId, messageId, threadId, previousRaw, fetchImpl });
   } catch (e) {
     if (!/nichts geändert$/.test(e.message)) e.message = `${e.message}; nichts geändert`;
     throw Object.assign(e, { nichtsGeschrieben: true });
@@ -374,14 +395,17 @@ export async function updateCheckedDraft({ messageId, fetchImpl = fetch, ...o })
   try {
     res = await gmailPost({ token, mailbox: want, method: 'PUT', path: `drafts/${draftId}`, body: { id: draftId, message }, fetchImpl });
   } catch (e) {
-    if (e instanceof GmailSendBlockedError) throw e;
+    if (e instanceof GmailSendBlockedError) throw Object.assign(e, { nichtsGeschrieben: true });
     throw new Error(`Gmail-Entwurf: Verbindung abgebrochen (${e?.cause?.code ?? e?.name ?? 'Fehler'}); Entwurf evtl. ersetzt, im Postfach prüfen, NICHT wiederholen`);
   }
   const json = await res.json().catch(() => ({}));
   if (res.status >= 500) throw new Error(`Gmail-Entwurf: API ${res.status}; Entwurf evtl. ersetzt, im Postfach prüfen, NICHT wiederholen`);
   if (!res.ok) throw Object.assign(new Error(`Gmail-Entwurf: API ${res.status}: ${String(json?.error?.message ?? '').slice(0, 200)}; nichts geändert`), { nichtsGeschrieben: true });
-  if (json?.id !== draftId) throw new Error('Gmail-Entwurf: Antwort ohne passende Entwurfs-ID; Entwurf evtl. ersetzt, im Postfach prüfen, NICHT wiederholen');
-  return { draftId, messageId: json.message?.id ?? null, threadId: json.message?.threadId ?? null, mailbox: want };
+  const neu = json?.message;
+  if (json?.id !== draftId || !GMAIL_ID_RE.test(String(neu?.id ?? '')) || neu.threadId !== threadId) {
+    throw new Error('Gmail-Entwurf: Antwort ohne passende Entwurfs-ID, Nachrichten-ID oder Verlauf; Entwurf evtl. ersetzt, im Postfach prüfen, NICHT wiederholen');
+  }
+  return { draftId, messageId: neu.id, threadId, mailbox: want };
 }
 
 /**

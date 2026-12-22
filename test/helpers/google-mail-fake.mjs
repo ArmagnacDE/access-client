@@ -8,7 +8,9 @@ import { tmpDir } from './tmpdir.mjs';
 const A = 'https://www.googleapis.com/auth/';
 export const COMPOSE = `${A}gmail.compose`;
 export const READONLY = `${A}gmail.readonly`;
-export const DOM = 'example.org';
+// Je Prozess eine eigene Domain: node --test startet die Testdateien nebeneinander, und die Sperre je Postfach und Verlauf
+// (thread-lock.js) gilt rechnerweit. Mit gleichen Namen sperrten sich zwei Dateien gegenseitig aus (CI zu e1ff4bc).
+export const DOM = `p${process.pid}.example.org`;
 export const KONFIG = {
   accounts: { owner: { email: `owner@${DOM}`, token: 'token-read-owner.json' } },
   filesAccount: 'owner',
@@ -20,14 +22,41 @@ const SA = { type: 'service_account', client_email: 'mail-test@p.iam.gserviceacc
 
 const claimsOf = (assertion) => JSON.parse(Buffer.from(String(assertion).split('.')[1], 'base64url').toString('utf8'));
 
+const wort = (v) => v.replace(/=\?UTF-8\?B\?([^?]*)\?=/gi, (_, b) => Buffer.from(b, 'base64').toString('utf8'));
+/** MIME → payload wie format=full: Kopfzeilen dekodiert, Teile, Dateinamen; ein Anhang nur mit attachmentId. */
+function payloadOf(mime) {
+  const i = mime.indexOf('\r\n\r\n');
+  const headers = mime.slice(0, i).replace(/\r\n[ \t]+/g, ' ').split('\r\n').map((z) => ({ name: z.slice(0, z.indexOf(':')), value: wort(z.slice(z.indexOf(':') + 1).trim()) }));
+  const h = (n) => headers.find((x) => x.name.toLowerCase() === n)?.value ?? '';
+  const rest = mime.slice(i + 4);
+  const mimeType = (/^[^;\s]+/.exec(h('content-type'))?.[0] ?? 'text/plain').toLowerCase();
+  const grenze = /boundary="([^"]+)"/.exec(h('content-type'))?.[1];
+  if (grenze) return { mimeType, filename: '', headers, body: { size: 0 }, parts: rest.split(`--${grenze}`).slice(1, -1).map((t) => payloadOf(t.replace(/^\r\n/, '').replace(/\r\n$/, ''))) };
+  const filename = /filename="([^"]*)"/.exec(h('content-disposition'))?.[1] ?? '';
+  const bytes = Buffer.from(rest, /base64/i.test(h('content-transfer-encoding')) ? 'base64' : 'utf8');
+  return { mimeType, filename, headers, body: { size: bytes.length, ...(filename ? { attachmentId: `a-${filename}` } : { data: bytes.toString('base64url') }) } };
+}
+const betreffKern = (b) => String(b ?? '').replace(/^(\s*(re|aw|antw)\s*:)+/i, '').trim();
+
 /**
  * Google-Attrappe: Token-Endpunkt (Dienstkonto, JWT), Gmail profile/labels/messages/threads/drafts. Echte Postfächer:
- * boxes. mails: { <id>: { labels, headers, body?, thread?, raw?, draftId?, internalDate? } }; ohne `thread` liegt jede Mail in ihrem
- * eigenen Verlauf `t-<id>`. Mit `draftId` steht sie in der Entwurfsliste; PUT drafts/<id> ersetzt sie und vergibt wie
- * Gmail eine neue Nachrichten-ID, DELETE drafts/<id> entfernt sie. POST drafts merkt sich nichts.
+ * boxes. mails: { <id>: { labels, headers, body?, thread?, raw?, draftId?, internalDate? } }; ohne `thread` liegt jede Mail in
+ * ihrem eigenen Verlauf `t-<id>`. Mit `draftId` steht sie in der Entwurfsliste; PUT drafts/<id> ersetzt sie (neue
+ * Nachrichten-ID, wie am echten Gmail beobachtet), DELETE drafts/<id> entfernt sie, POST drafts legt eine an. PUT und POST
+ * lesen das gesendete MIME samt Anhängen; ohne In-Reply-To oder mit fremdem Betreff landet der Entwurf wie laut API-Schema
+ * in einem neuen Verlauf. `f.mails`: der aktuelle Stand (eigene Kopie), änderbar.
  */
-export function google({ boxes = [`sascha@${DOM}`, `hello@${DOM}`, `mail@${DOM}`, `warehouse@${DOM}`], mails = {} } = {}) {
+export function google({ boxes = [`sascha@${DOM}`, `hello@${DOM}`, `mail@${DOM}`, `warehouse@${DOM}`], mails: start = {} } = {}) {
   const log = [];
+  const mails = { ...start };
+  /** Entwurf aus dem Rumpf eines POST/PUT unter `id` ablegen. */
+  const ablegen = (id, draftId, { raw, threadId }) => {
+    const { headers, ...body } = payloadOf(Buffer.from(raw, 'base64url').toString('utf8'));
+    const kopf = Object.fromEntries(headers.map((h) => [h.name, h.value]));
+    const passt = threadId && kopf['In-Reply-To'] && Object.keys(mails).some((x) => verlaufOf(x) === threadId && betreffKern(mails[x].headers.Subject) === betreffKern(kopf.Subject));
+    mails[id] = { labels: ['DRAFT'], headers: kopf, body, raw, thread: passt ? threadId : `t-neu-${id}`, draftId };
+    return { id: draftId, message: { id, threadId: mails[id].thread, labelIds: ['DRAFT'] } };
+  };
   const verlaufOf = (id) => mails[id].thread ?? `t-${id}`;
   const nachricht = (id, format) => {
     const x = mails[id];
@@ -61,6 +90,11 @@ export function google({ boxes = [`sascha@${DOM}`, `hello@${DOM}`, `mail@${DOM}`
         if (!who.scope.includes('gmail.compose')) return ok({ error: { message: 'insufficient scopes' } }, 403);
         return ok({ drafts: Object.entries(mails).filter(([, x]) => x.draftId).map(([id, x]) => ({ id: x.draftId, message: { id, threadId: verlaufOf(id) } })) });
       }
+      const e = Object.keys(mails).find((id) => mails[id].draftId && p === `drafts/${mails[id].draftId}`);
+      if (e) {
+        if (!who.scope.includes('gmail.compose')) return ok({ error: { message: 'insufficient scopes' } }, 403);
+        return ok({ id: mails[e].draftId, message: nachricht(e, u.searchParams.get('format')) });
+      }
       if (!who.scope.includes('gmail.readonly')) return ok({ error: { message: 'Request had insufficient authentication scopes.' } }, 403);
       if (p === 'labels') return ok({ labels: [{ id: 'INBOX', name: 'INBOX' }, { id: 'Label_S', name: 'agent-no-read' }] });
       if (p === 'messages') return ok({ messages: Object.keys(mails).map((id) => ({ id, threadId: verlaufOf(id) })) });
@@ -73,7 +107,8 @@ export function google({ boxes = [`sascha@${DOM}`, `hello@${DOM}`, `mail@${DOM}`
     }
     if (method === 'POST' && p === 'drafts') {
       if (!who.scope.includes('gmail.compose')) return ok({ error: { message: 'insufficient scopes' } }, 403);
-      return ok({ id: 'r-123', message: { id: 'm-new', threadId: JSON.parse(init.body).message.threadId ?? 't-new' } });
+      const n = Object.keys(mails).filter((id) => /^m-new/.test(id)).length;
+      return ok(ablegen(n ? `m-new${n}` : 'm-new', `r-${123 + n}`, JSON.parse(init.body).message));
     }
     const weg = method === 'DELETE' && Object.keys(mails).find((id) => mails[id].draftId && p === `drafts/${mails[id].draftId}`);
     if (weg) {
@@ -84,16 +119,16 @@ export function google({ boxes = [`sascha@${DOM}`, `hello@${DOM}`, `mail@${DOM}`
     const alt = method === 'PUT' && Object.keys(mails).find((id) => mails[id].draftId && p === `drafts/${mails[id].draftId}`);
     if (alt) {
       if (!who.scope.includes('gmail.compose')) return ok({ error: { message: 'insufficient scopes' } }, 403);
-      const { raw, threadId } = JSON.parse(init.body).message;
-      const kopf = Object.fromEntries(Buffer.from(raw, 'base64url').toString('utf8').split('\r\n\r\n')[0].split('\r\n').map((z) => /^(To|Cc|Subject): (.*)$/.exec(z)).filter(Boolean).map((z) => [z[1], z[2]]));
-      const neu = `${alt}n`;
-      mails[neu] = { labels: ['DRAFT'], headers: kopf, raw, thread: threadId, draftId: mails[alt].draftId };
+      const { draftId } = mails[alt];
       delete mails[alt];
-      return ok({ id: mails[neu].draftId, message: { id: neu, threadId } });
+      return ok(ablegen(`${alt}n`, draftId, JSON.parse(init.body).message));
     }
     return ok({ error: { message: `nicht in der Attrappe: ${method} ${p}` } }, 405);
   };
   f.log = log;
+  f.mails = mails;
+  /** Alle Entwürfe weg: für Tests mit mehreren Antworten auf dieselbe Mail. */
+  f.leeren = () => { for (const id of Object.keys(mails)) if (mails[id].draftId) delete mails[id]; };
   return f;
 }
 

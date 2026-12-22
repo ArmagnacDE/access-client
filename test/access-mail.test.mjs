@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { call, COMPOSE, DOM, draftCalls, google, KONFIG, rawOf, READONLY, scopesAngefragt, setup } from './helpers/google-mail-fake.mjs';
 import { run as runMail, USAGE as MAIL_USAGE } from '../src/mail/cli.js';
 import { run as runRead } from '../src/read/cli.js';
@@ -23,7 +24,7 @@ test('mailDelegation: Schlüssel nur als Dateiname, Domains Pflicht; unbekannte 
 
 test('resolveMailbox: Kurzname, Adresse und Konto-Name der Domain → delegiert; fremde Domain abgelehnt', () => {
   const c = validateConfig(KONFIG);
-  assert.deepEqual([resolveMailbox(c, 'hello').email, resolveMailbox(c, 'Warehouse@Example.org').email, resolveMailbox(c, 'owner').email],
+  assert.deepEqual([resolveMailbox(c, 'hello').email, resolveMailbox(c, `Warehouse@${DOM.toUpperCase()}`).email, resolveMailbox(c, 'owner').email],
     [`hello@${DOM}`, `warehouse@${DOM}`, `owner@${DOM}`]);
   assert.equal(resolveMailbox(c, 'hello').kind, 'delegated');
   assert.equal(resolveMailbox(c, 'hello').file, 'sa-mail-test.json');
@@ -143,13 +144,14 @@ test('draft: Zeilenumbruch in Empfänger oder Betreff abgelehnt (keine fremden K
 test('Senden ist nicht erreichbar: kein Unterbefehl, keine Option, keine Anfrage führt zu einem Versand-Endpunkt', async (t) => {
   const { env, ablage } = setup(t);
   fs.writeFileSync(path.join(ablage, 'b.txt'), 'x');
+  const ALT = 'To: k@k.example\r\n\r\nalt';
   const f = google({ mails: {
     abc123def: { labels: ['INBOX'], headers: { From: 'k@k.example', Subject: 'S', 'Message-ID': '<o@k.example>' } },
     mit1: { labels: ['INBOX'], headers: { From: 'k@k.example', Subject: 'S', 'Message-ID': '<p@k.example>' }, thread: 't-1' },
-    alt1: { labels: ['DRAFT'], headers: { To: 'k@k.example', Subject: 'Re: S' }, thread: 't-1', draftId: 'r-1', raw: 'YWx0' },
-    weg1: { labels: ['DRAFT'], headers: { To: 'k@k.example', Subject: 'Re: S' }, thread: 't-2', draftId: 'r-2', raw: 'YWx0' },
+    alt1: { labels: ['DRAFT'], headers: { To: 'k@k.example', Subject: 'Re: S' }, thread: 't-1', draftId: 'r-1', raw: Buffer.from(ALT).toString('base64url') },
+    weg1: { labels: ['DRAFT'], headers: { To: 'k@k.example', Subject: 'Re: S' }, thread: 't-2', draftId: 'r-2', raw: Buffer.from(ALT).toString('base64url') },
   } });
-  const STAND = createHash('sha256').update('alt').digest('hex').slice(0, 12); // raw „YWx0“
+  const STAND = createHash('sha256').update(ALT).digest('hex').slice(0, 12);
   const versuche = [
     ['send', '--from', 'hello', '--to', 'a@b.example', '--subject', 's', '--body', 'b'],
     ['draft', '--send', '--from', 'hello', '--to', 'a@b.example', '--subject', 's', '--body', 'b'],
@@ -186,7 +188,7 @@ test('Senden ist nicht erreichbar: kein Unterbefehl, keine Option, keine Anfrage
 test('access-mail schreibt im Code nur über createCheckedDraft, updateCheckedDraft und deleteCheckedDraft (kein gmailPost, kein PUT/DELETE, kein Senden)', () => {
   const ROOT = path.resolve(import.meta.dirname, '..');
   // Was src/mail aus gmail.js holt, steht hier als feste Liste: Jede weitere (schreibende) Funktion fällt auf
-  const GMAIL_ERLAUBT = ['configureGmailGuard', 'createCheckedDraft', 'updateCheckedDraft', 'deleteCheckedDraft', 'checkedDraftId', 'draftExists', 'emailOf', 'GMAIL_COMPOSE', 'GMAIL_READONLY', 'gmailGet', 'headerOf', 'messageText', 'msgIdList'];
+  const GMAIL_ERLAUBT = ['configureGmailGuard', 'createCheckedDraft', 'updateCheckedDraft', 'deleteCheckedDraft', 'checkedDraftId', 'draftExists', 'emailOf', 'GMAIL_COMPOSE', 'GMAIL_READONLY', 'gmailGet', 'headerOf', 'htmlToText', 'messageText', 'msgIdList'];
   const dateien = [...fs.readdirSync(path.join(ROOT, 'src/mail')).map((f) => `src/mail/${f}`), 'bin/access-mail.mjs'];
   for (const d of dateien) {
     const src = fs.readFileSync(path.join(ROOT, d), 'utf8');
@@ -405,6 +407,7 @@ function draftsGestoert(base) {
   };
   f.antwort = (r) => r;
   f.log = base.log;
+  f.leeren = base.leeren;
   return f;
 }
 const antwortMit = (status, body, { kaputt = false } = {}) => () => ({ ok: status < 400, status, json: async () => { if (kaputt) throw new SyntaxError('kein JSON'); return body; } });
@@ -509,6 +512,7 @@ test('S360: jeder Fehler nach drafts.create endet mit Exit 1 (nie 2); wo evtl. a
   for (const [art, argv] of Object.entries(aufrufe)) {
     for (const [stoerung, antwort] of Object.entries(NACH_DEM_AUFRUF)) {
       f.antwort = antwort;
+      f.leeren();
       const vorher = draftCalls(f).length;
       const r = await call(runMail, argv, { fetchImpl: f, env });
       const wo = `${art} / ${stoerung}`;
@@ -619,6 +623,7 @@ test('Reply-Zitat: Klartext-Ausgangsmail → „On … wrote:“ und jede Zeile 
   assert.match(raw, /Content-Type: text\/plain/);
   assert.equal(bodyOf(raw), 'Ist unterwegs.\nSascha\n\nOn Thu, 17 Dec 2026 09:15:00 +0100 Erika Beispiel <erika@kunde.example> wrote:\n'
     + '> Hallo,\n> wo bleibt <meine> Bestellung?\n> \n> Gruß Erika\n');
+  f.leeren();
   const h = await call(runMail, ['draft', '--from', 'mail', '--reply-to', 'textmail1', '--body', '<p>x</p>', '--html'], { fetchImpl: f, env });
   assert.equal(h.code, 0, h.err);
   assert.match(bodyOf(rawOf(draftCalls(f).at(-1))), /padding-left:1ex">Hallo,<br>\nwo bleibt &lt;meine&gt; Bestellung\?<br>\n<br>\nGruß Erika<\/blockquote><\/div>$/);
@@ -639,6 +644,7 @@ test('Reply-Zitat (Sascha 18.12. 14:19): Abstand zwischen unserem Text und dem Z
   assert.equal(h.code, 0, h.err);
   assert.match(bodyOf(rawOf(draftCalls(f)[0])), /^<p>Sascha<\/p><br><br><div class="gmail_quote">/);
   for (const [body, ende] of [['Gruß\nSascha', 'Gruß\nSascha'], ['Gruß\nSascha\n\n\n', 'Gruß\nSascha']]) {
+    f.leeren();
     const r = await call(runMail, ['draft', '--from', 'mail', '--reply-to', 'textmail1', '--body', body], { fetchImpl: f, env });
     assert.equal(r.code, 0, r.err);
     assert.ok(bodyOf(rawOf(draftCalls(f).at(-1))).startsWith(`${ende}\n\nOn Thu`), `genau eine Leerzeile vor „On … wrote:“ (${JSON.stringify(body)})`);
@@ -652,6 +658,7 @@ test('Reply-Zitat: --no-quote → kein Zitat, Ausgangsmail nur als Kopfzeilen (m
   assert.equal(r.code, 0, r.err);
   assert.equal(bodyOf(rawOf(draftCalls(f)[0])), 'Danke');
   assert.ok(!f.log.some((c) => c.q.format === 'full'), 'kein format=full');
+  f.leeren();
   const s = await call(runMail, ['draft', '--from', 'mail', '--reply-to', 'htmlmail1', '--body', '<p>x</p>', '--html', '--no-quote'], { fetchImpl: f, env });
   assert.equal(s.code, 0, s.err);
   assert.ok(!f.log.some((c) => c.q.format === 'full'), 'kein format=full (HTML)');
@@ -768,6 +775,7 @@ test('PR #22 Ausgabe: zitat true/false im JSON; Lesefehler bei format=full bleib
   const mit = await call(runMail, ['draft', '--from', 'mail', '--reply-to', 'textmail1', '--body', 'Danke'], { fetchImpl: f, env });
   assert.equal(mit.code, 0, mit.err);
   assert.equal(mit.json.zitat, true);
+  f.leeren();
   const ohne = await call(runMail, ['draft', '--from', 'mail', '--reply-to', 'textmail1', '--body', 'Danke', '--no-quote'], { fetchImpl: f, env });
   assert.equal(ohne.json.zitat, false);
   const neu = await call(runMail, ['draft', '--from', 'mail', '--to', `x@${DOM}`, '--subject', 's', '--body', 'Danke'], { fetchImpl: f, env });
@@ -777,6 +785,7 @@ test('PR #22 Ausgabe: zitat true/false im JSON; Lesefehler bei format=full bleib
   assert.equal(lesefehler.code, 1, lesefehler.err);
   assert.equal(draftCalls(f).length, vorher, 'kein Entwurf nach Lesefehler');
   // buildQuote selbst scheitert: Entwurf entsteht, zitat false mit Grund
+  f.leeren();
   const { draftMail } = await import('../src/mail/draft.js');
   const r = await draftMail({ keyFile: path.join(env.GOOGLE_CONFIG_DIR, 'sa-mail-test.json'), mailbox: `mail@${DOM}`, text: 'Danke', replyTo: 'textmail1', fetchImpl: f,
     quoteBuilder: () => { throw new Error('kaputt'); } });

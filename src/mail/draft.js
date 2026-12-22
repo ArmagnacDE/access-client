@@ -4,12 +4,11 @@
 // createCheckedDraft (drafts.create) und mit `replace` updateCheckedDraft (drafts.update). Der Aufrufer konfiguriert den
 // Gmail-Wächter (configureGmailGuard) vorher; Ausgangsmail und Verlauf gehen durch ihn (Sicherheitsmails gesperrt).
 
-import { getDelegatedToken } from '../google-auth.js';
 import { createCheckedDraft, emailOf, GMAIL_COMPOSE, GMAIL_READONLY, gmailGet, headerOf, msgIdList, updateCheckedDraft } from '../gmail.js';
-import { AccessReadError, delegationHint } from '../read/accounts.js';
+import { AccessReadError } from '../read/accounts.js';
 import {
-  addressesOf, attachmentNames, draftBackupDir, DraftExistsError, draftSummary, draftThreadId, isDraft, MESSAGE_ID_RE, messageOrNull, probe, readDraftMessage,
-  removeBackup, ReplaceMismatchError, ReplaceUnverifiedError, sameDraft, saveDraftBackup, threadDrafts, looksLikeReply,
+  addressesOf, attachmentNames, draftBackupDir, DraftExistsError, draftSummary, draftThreadId, isDraft, looksLikeReply, mailToken, MESSAGE_ID_RE, messageOrNull,
+  probe, readDraftMessage, removeBackup, ReplaceMismatchError, ReplaceUnverifiedError, sameDraft, saveDraftBackup, threadDrafts,
 } from './existing-draft.js';
 import { buildQuote, withQuote } from './quote.js';
 import { lockThread } from './thread-lock.js';
@@ -94,15 +93,6 @@ export function addressList(v, feld) {
   });
 }
 
-async function token(keyFile, mailbox, scope, fetchImpl) {
-  try {
-    return await getDelegatedToken({ datei: keyFile, sub: mailbox, scopes: [scope], allowedScopes: [scope], fetchImpl });
-  } catch (e) {
-    if (/nicht lesbar \(ENOENT\)/.test(String(e?.message))) throw new AccessReadError('Schlüssel der Mail-Delegierung fehlt');
-    throw delegationHint(e, mailbox);
-  }
-}
-
 /**
  * Kopfzeilen der Ausgangsmail für eine Antwort (über den Wächter, Scope gmail.readonly). Mit `quote` liest sie die
  * Mail mit format=full und liefert das Zitat ihres Bodys (src/mail/quote.js), sonst nur die Kopfzeilen (metadata).
@@ -110,7 +100,7 @@ async function token(keyFile, mailbox, scope, fetchImpl) {
 async function replyBase(keyFile, mailbox, id, fetchImpl, quote, quoteBuilder) {
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(String(id))) throw new AccessReadError('replyTo braucht eine Mail-ID (aus der Suche)', { usage: true });
   const m = await gmailGet({
-    token: await token(keyFile, mailbox, GMAIL_READONLY, fetchImpl), mailbox, path: `messages/${id}`, fetchImpl,
+    token: await mailToken(keyFile, mailbox, GMAIL_READONLY, fetchImpl), mailbox, path: `messages/${id}`, fetchImpl,
     params: quote ? { format: 'full' } : { format: 'metadata', metadataHeaders: ['From', 'To', 'Reply-To', 'Subject', 'Message-ID', 'References'] },
   });
   if (m?.id !== id || typeof m.threadId !== 'string') throw new AccessReadError('Ausgangsmail: Antwort unvollständig');
@@ -282,7 +272,7 @@ export async function draftMail({ keyFile, mailbox, to = null, cc = null, subjec
   const draft = {
     expectedMailbox: mailbox, to: an, cc: kopie, subject: String(betreff).replace(/[\r\n]+/g, ' '), ...inhalt, attachments, reply, fetchImpl,
   };
-  const composeToken = () => token(keyFile, mailbox, GMAIL_COMPOSE, fetchImpl);
+  const composeToken = () => mailToken(keyFile, mailbox, GMAIL_COMPOSE, fetchImpl);
   const fertig = (r) => ({
     postfach: r.mailbox, entwurfId: r.draftId, nachrichtId: r.messageId, verlauf: r.threadId, an, cc: kopie, betreff,
     anhaenge: attachments.map((a) => ({ datei: a.filename, bytes: a.bytes.length })),
@@ -293,10 +283,10 @@ export async function draftMail({ keyFile, mailbox, to = null, cc = null, subjec
   if (!reply && replace == null) return fertig(await createCheckedDraft({ ...draft, token: await composeToken() }));
   // Je Verlauf ein Entwurf: Liegt schon einer da, wird er mit replace ersetzt, sonst nichts angelegt. Die Sperre hält
   // andere Aufrufe auf diesem Rechner von der Prüfung bis nach dem Schreiben fern.
-  const threadId = reply?.threadId ?? await draftThreadId({ token: await token(keyFile, mailbox, GMAIL_READONLY, fetchImpl), mailbox, id: replace, fetchImpl });
+  const threadId = reply?.threadId ?? await draftThreadId({ token: await mailToken(keyFile, mailbox, GMAIL_READONLY, fetchImpl), mailbox, id: replace, fetchImpl });
   const freigeben = await lockThread({ mailbox, threadId });
   try {
-    const readToken = await token(keyFile, mailbox, GMAIL_READONLY, fetchImpl);
+    const readToken = await mailToken(keyFile, mailbox, GMAIL_READONLY, fetchImpl);
     const verlauf = await threadDrafts({ token: readToken, mailbox, threadId, enthaelt: replyTo, fetchImpl });
     if (replace == null) {
       if (verlauf.entwuerfe.length) throw new DraftExistsError({ postfach: mailbox, verlauf: threadId, entwuerfe: verlauf.entwuerfe });

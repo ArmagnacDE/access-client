@@ -1,4 +1,4 @@
-// Vorhandene Entwürfe eines Verlaufs: finden, vor dem Ersetzen prüfen, lokal sichern, danach gegenprüfen (Sascha
+// Vorhandene Entwürfe eines Verlaufs: finden, vor dem Ersetzen oder Löschen prüfen, sichern, danach gegenprüfen (Sascha
 // 22.12.2026, Thema 139: „exakt eine email pro kunde“ in den Entwürfen). Gelesen wird nur über den Gmail-Wächter
 // (Sicherheitsmails gesperrt) mit gmail.readonly; geschrieben wird hier nur die lokale Sicherung.
 
@@ -6,8 +6,19 @@ import { closeSync, constants as FS, existsSync, fstatSync, fsyncSync, lstatSync
 import { homedir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { gmailGet, headerOf, htmlToText, messageText } from '../gmail.js';
-import { AccessReadError } from '../read/accounts.js';
+import { getDelegatedToken } from '../google-auth.js';
+import { AccessReadError, delegationHint } from '../read/accounts.js';
 import { insideGitRepo } from '../read/cli.js';
+
+/** Token des delegierten Dienstkontos für genau einen Scope. */
+export async function mailToken(keyFile, mailbox, scope, fetchImpl) {
+  try {
+    return await getDelegatedToken({ datei: keyFile, sub: mailbox, scopes: [scope], allowedScopes: [scope], fetchImpl });
+  } catch (e) {
+    if (/nicht lesbar \(ENOENT\)/.test(String(e?.message))) throw new AccessReadError('Schlüssel der Mail-Delegierung fehlt');
+    throw delegationHint(e, mailbox);
+  }
+}
 
 /** Nachrichten-ID eines Entwurfs, wie sie access-read und die Meldungen hier nennen. */
 export const MESSAGE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -165,7 +176,7 @@ export const draftBackupDir = (env = process.env) => join(env.HOME || homedir(),
  * Schlussgrenze, bei base64-Text ganze Vierergruppen. null, wenn etwas fehlt. Ein Schnitt mitten im Klartext ist so nicht
  * erkennbar; davor schützt nur, dass rawGet eine abgebrochene Antwort ablehnt.
  */
-function completeMime(raw) {
+export function completeMime(raw) {
   if (typeof raw !== 'string' || !/^[A-Za-z0-9_-]+={0,2}$/.test(raw)) return null;
   const ohne = raw.replace(/=+$/, '');
   const bytes = Buffer.from(ohne, 'base64url');
@@ -194,7 +205,7 @@ function dirInGitRepo(dir) {
 }
 
 /**
- * Entwurf vollständig (raw) lokal sichern, bevor er ersetzt wird: neue Datei 600, nie in einem Git-Repo. Einen fehlenden
+ * Entwurf vollständig (raw) lokal sichern, bevor er ersetzt oder gelöscht wird: neue Datei 600, nie in einem Git-Repo. Einen fehlenden
  * Ordner legt sie mit 700 an; an einem vorhandenen ändert sie nichts, lehnt ihn aber ab, wenn andere darin schreiben dürfen.
  * Jeder Fehler wirft; der Aufrufer schreibt dann nichts in Gmail. `nichts`: Ende der Meldung („nichts geändert“).
  * @returns {string} Pfad der Sicherung (.eml)

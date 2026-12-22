@@ -232,6 +232,25 @@ test('Hülle schreibt nur Entwürfe: andere Pfade und Methoden werden abgelehnt'
   assert.equal(f.calls.length, 0);
 });
 
+test('DELETE steht in gmail.js genau einmal: in gmailDeleteDraft, das nur deleteCheckedDraft aufruft und das Modul nicht exportiert', async () => {
+  const src = readFileSync(join(ROOT, 'src/gmail.js'), 'utf8');
+  assert.equal((src.match(/['"`]DELETE['"`]/g) ?? []).length, 1);
+  const vorher = src.slice(0, src.search(/['"`]DELETE['"`]/));
+  assert.match(src.slice(vorher.lastIndexOf('function ')), /^function gmailDeleteDraft\(/);
+  assert.equal((src.match(/\bgmailDeleteDraft\(/g) ?? []).length, 2, 'Definition und ein Aufruf');
+  assert.equal((await import('../src/gmail.js')).gmailDeleteDraft, undefined, 'nicht exportiert');
+  assert.doesNotMatch(src, /batchDelete|\/trash\b|messages\.trash/);
+});
+
+test('Hülle lehnt DELETE auch auf drafts/<id>, Mails und Verläufen ab, dazu batchDelete und trash', async () => {
+  const f = fakeFetch();
+  for (const path of ['drafts/r-1', 'messages/m1', 'threads/t1', 'messages/batchDelete', 'messages/m1/trash', 'threads/t1/trash']) {
+    await assert.rejects(gmailPost({ token: 'T', path, method: 'DELETE', body: {}, fetchImpl: f }), /nicht erlaubt/, path);
+    if (path !== 'drafts/r-1') await assert.rejects(gmailPost({ token: 'T', path, body: {}, fetchImpl: f }), /nicht erlaubt/, path);
+  }
+  assert.equal(f.calls.length, 0);
+});
+
 test('Hülle lässt drafts anlegen (POST) und drafts/<id> ändern (PUT) durch, Postfach wird kodiert', async () => {
   const f = fakeFetch();
   await gmailPost({ token: 'T', mailbox: 'tracking@example.org', path: 'drafts', body: { a: 1 }, fetchImpl: f });

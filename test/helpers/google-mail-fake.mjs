@@ -40,12 +40,12 @@ const betreffKern = (b) => String(b ?? '').replace(/^(\s*(re|aw|antw)\s*:)+/i, '
 
 /**
  * Google-Attrappe: Token-Endpunkt (Dienstkonto, JWT), Gmail profile/labels/messages/threads/drafts. Echte Postfächer:
- * boxes. mails: { <id>: { labels, headers, body?, thread?, raw?, draftId? } }; ohne `thread` liegt jede Mail in ihrem
- * eigenen Verlauf `t-<id>`. Mit `draftId` steht sie in der Entwurfsliste; PUT drafts/<id> ersetzt sie (neue
- * Nachrichten-ID, wie am echten Gmail beobachtet), POST drafts legt eine an. Beide lesen das gesendete MIME samt
- * Anhängen; ohne In-Reply-To oder mit fremdem Betreff landet der Entwurf wie laut API-Schema in einem neuen Verlauf.
- * Mit `keepThread` bleibt er im angegebenen Verlauf (was Gmail bei einem alleinstehenden Entwurf tut, ist nicht belegt).
- * `f.mails`: der aktuelle Stand (eigene Kopie), änderbar.
+ * boxes. mails: { <id>: { labels, headers, body?, thread?, raw?, draftId?, internalDate? } }; ohne `thread` liegt jede Mail in
+ * ihrem eigenen Verlauf `t-<id>`. Mit `draftId` steht sie in der Entwurfsliste; PUT drafts/<id> ersetzt sie (neue
+ * Nachrichten-ID, wie am echten Gmail beobachtet), DELETE drafts/<id> entfernt sie, POST drafts legt eine an. PUT und POST
+ * lesen das gesendete MIME samt Anhängen; ohne In-Reply-To oder mit fremdem Betreff landet der Entwurf wie laut API-Schema
+ * in einem neuen Verlauf. Mit `keepThread` bleibt er im angegebenen Verlauf (so am
+ * echten Gmail bei einem alleinstehenden Entwurf einmal beobachtet, 22.12.2026, nicht zugesichert). `f.mails`: der aktuelle Stand (eigene Kopie), änderbar.
  */
 export function google({ boxes = [`sascha@${DOM}`, `hello@${DOM}`, `mail@${DOM}`, `warehouse@${DOM}`], mails: start = {}, keepThread = false } = {}) {
   const log = [];
@@ -61,7 +61,7 @@ export function google({ boxes = [`sascha@${DOM}`, `hello@${DOM}`, `mail@${DOM}`
   const verlaufOf = (id) => mails[id].thread ?? `t-${id}`;
   const nachricht = (id, format) => {
     const x = mails[id];
-    const kopf = { id, threadId: verlaufOf(id), labelIds: x.labels };
+    const kopf = { id, threadId: verlaufOf(id), labelIds: x.labels, ...(x.internalDate ? { internalDate: x.internalDate } : {}) };
     if (format === 'raw') return { ...kopf, raw: x.raw };
     const voll = format === 'full';
     return { ...kopf, payload: { ...(voll ? x.body ?? {} : {}), headers: [...Object.entries(x.headers).map(([name, value]) => ({ name, value })), ...(voll ? x.body?.headers ?? [] : [])] } };
@@ -71,7 +71,8 @@ export function google({ boxes = [`sascha@${DOM}`, `hello@${DOM}`, `mail@${DOM}`
     const u = new URL(url);
     const method = init.method ?? 'GET';
     log.push({ method, url: String(url), host: u.host, path: decodeURIComponent(u.pathname), q: Object.fromEntries(u.searchParams), body: init.body });
-    const ok = (body, status = 200) => ({ ok: status < 400, status, json: async () => body });
+    // Fehler in der Form der Gmail-API; nur daran erkennt der Client „gibt es nicht“ und eine Absage von Gmail selbst
+    const ok = (body, status = 200) => ({ ok: status < 400, status, json: async () => (typeof body.error === 'object' ? { error: { code: status, ...(status === 404 ? { status: 'NOT_FOUND', errors: [{ domain: 'global', reason: 'notFound' }] } : {}), ...body.error } } : body) });
     if (u.host === 'oauth2.googleapis.com') {
       const c = claimsOf(new URLSearchParams(String(init.body)).get('assertion'));
       if (!boxes.includes(c.sub)) return ok({ error: 'invalid_grant', error_description: 'Invalid email or User ID' }, 400);
@@ -96,6 +97,7 @@ export function google({ boxes = [`sascha@${DOM}`, `hello@${DOM}`, `mail@${DOM}`
         if (!who.scope.includes('gmail.compose')) return ok({ error: { message: 'insufficient scopes' } }, 403);
         return ok({ id: mails[e].draftId, message: nachricht(e, u.searchParams.get('format')) });
       }
+      if (p.startsWith('drafts/') && who.scope.includes('gmail.compose')) return ok({ error: { message: 'not found' } }, 404);
       if (!who.scope.includes('gmail.readonly')) return ok({ error: { message: 'Request had insufficient authentication scopes.' } }, 403);
       if (p === 'labels') return ok({ labels: [{ id: 'INBOX', name: 'INBOX' }, { id: 'Label_S', name: 'agent-no-read' }] });
       if (p === 'messages') return ok({ messages: Object.keys(mails).map((id) => ({ id, threadId: verlaufOf(id) })) });
@@ -110,6 +112,12 @@ export function google({ boxes = [`sascha@${DOM}`, `hello@${DOM}`, `mail@${DOM}`
       if (!who.scope.includes('gmail.compose')) return ok({ error: { message: 'insufficient scopes' } }, 403);
       const n = Object.keys(mails).filter((id) => /^m-new/.test(id)).length;
       return ok(ablegen(n ? `m-new${n}` : 'm-new', `r-${123 + n}`, JSON.parse(init.body).message));
+    }
+    const weg = method === 'DELETE' && Object.keys(mails).find((id) => mails[id].draftId && p === `drafts/${mails[id].draftId}`);
+    if (weg) {
+      if (!who.scope.includes('gmail.compose')) return ok({ error: { message: 'insufficient scopes' } }, 403);
+      delete mails[weg];
+      return { ok: true, status: 204, json: async () => { throw new SyntaxError('leer'); } };
     }
     const alt = method === 'PUT' && Object.keys(mails).find((id) => mails[id].draftId && p === `drafts/${mails[id].draftId}`);
     if (alt) {
@@ -137,9 +145,10 @@ export function setup(t, konfig = KONFIG) {
   return { dir, ablage, env: { ...process.env, HOME: dir, GOOGLE_CONFIG_DIR: dir, ACCESS_READ_CONFIG: cfg } };
 }
 
+/** Das Löschen läuft im Paket nicht über fetchImpl; hier geht es, wenn nicht anders angegeben, an dieselbe Attrappe. */
 export async function call(run, argv, deps) {
   let out = ''; let err = '';
-  const code = await run(argv, { probeDelaysMs: [0], ...deps, stdout: { write: (s) => { out += s; } }, stderr: { write: (s) => { err += s; } } });
+  const code = await run(argv, { probeDelaysMs: [0], deleteImpl: deps.fetchImpl, ...deps, stdout: { write: (s) => { out += s; } }, stderr: { write: (s) => { err += s; } } });
   return { code, out, err, json: code !== 2 && out.startsWith('{') ? JSON.parse(out) : null };
 }
 export const draftCalls = (f) => f.log.filter((c) => c.method !== 'GET' && c.host === 'gmail.googleapis.com');

@@ -586,7 +586,7 @@ Einstellungen, watch, Batch und Upload gibt es dort nicht, auch nicht auf wörtl
   abgebrochen“), nach der Zeitgrenze mit 504 („Gmail antwortet nicht rechtzeitig“), beim Schreiben mit „Entwurf evtl. angelegt
   (ersetzt, gelöscht), nicht wiederholen“, beim Lesen mit „nichts gelesen“; feste Texte, der Grund im Einzelnen fehlt.
   War die Schreibanfrage schon abgesendet, meldet `access-mail` „API 502“ bzw. „API 504; Entwurf evtl. …, NICHT wiederholen“ mit
-  Exit 1 (`draft-delete` liest vorher nach: Exit 0, wenn der Entwurf nachweislich weg ist). Scheitert nur das Lesen davor, ist nichts
+  Exit 1 (`draft-delete` liest nach der unklaren Antwort nach: Exit 0, wenn der Entwurf nachweislich weg ist). Scheitert nur das Lesen davor, ist nichts
   geschrieben und es gelten die normalen Exit-Codes, bei `draft-delete` Exit 4, solange keiner gelöscht ist. Beim Schreiben haben Client und Dienst dieselbe
   Zeitgrenze (30 s) und der Client zählt früher los: Meist bricht er zuerst ab („Verbindung abgebrochen …, NICHT wiederholen“, gleiche
   Exit-Codes), dann steht 504 nur im Protokoll. Ein Fehler beim Token-Abruf bleibt 500 „interner Fehler“.

@@ -106,6 +106,16 @@ const isNodeFetch = (f) => typeof f === 'function' && Function.prototype.toStrin
 export const isUnclearStatus = (status) => (status >= 300 && status < 400) || status === 421;
 
 /**
+ * Hat ein Gmail-Aufruf keine (ganze) Antwort bekommen? 'timeout' (Zeitgrenze), 'connection' (Verbindung) oder null: anderer
+ * Fehler, etwa im eigenen Code (S573, für den Mail-Entwurfsdienst). Der einzige Abbruchgrund hier ist die Zeitgrenze.
+ */
+export function networkFailure(e) {
+  if (e instanceof GmailReadError) return e.network;
+  if ([e?.name, e?.cause?.name].some((n) => n === 'TimeoutError' || n === 'AbortError')) return 'timeout';
+  return [e?.code, e?.cause?.code].some((c) => typeof c === 'string') ? 'connection' : null;
+}
+
+/**
  * Die gemeinsame Hülle für schreibende Gmail-Aufrufe (createDraft, createCheckedDraft; updateCheckedDraft mit PUT
  * drafts/<id>).
  * Lehnt Versand-Pfade ab, bevor irgendetwas gesendet wird, und erlaubt nur die Entwurfs-Pfade.
@@ -175,15 +185,21 @@ async function sendDraftOnce(url, { method, headers, signal, body }) {
   }
 }
 
-function gmailDeleteDraft({ token, mailbox, draftId, deleteImpl, timeoutMs = 30_000 }) {
+async function gmailDeleteDraft({ token, mailbox, draftId, deleteImpl, timeoutMs = 30_000 }) {
   if (!token) throw new Error('Gmail: kein Zugangstoken');
   if (typeof draftId !== 'string' || !DRAFT_ID_RE.test(draftId)) throw new Error('Gmail: Entwurfs-ID ungültig');
   const path = `drafts/${draftId}`;
   assertNoSend(path);
   assertNoSend(mailbox);
-  return (isServiceToken(token) ? mailServiceFetch : deleteImpl)(`${GMAIL_USERS}${encodeURIComponent(mailbox)}/${path}`, {
-    method: 'DELETE', headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(timeoutMs),
-  });
+  const signal = AbortSignal.timeout(timeoutMs);
+  try {
+    return await (isServiceToken(token) ? mailServiceFetch : deleteImpl)(`${GMAIL_USERS}${encodeURIComponent(mailbox)}/${path}`, {
+      method: 'DELETE', headers: { Authorization: `Bearer ${token}` }, signal,
+    });
+  } catch (e) {
+    // Mitten in der Antwort meldet node:http die Zeitgrenze als ECONNRESET (S573)
+    throw signal.aborted ? signal.reason : e;
+  }
 }
 
 // RFC 2047 encode a header value only if it contains non-ASCII.
@@ -549,8 +565,8 @@ export async function draftUnchanged({ token, mailbox, draftId, messageId, threa
  * assertDraftUnchanged). `pending`: weitere Entwürfe { draftId, messageId, threadId }, die danach gelöscht werden sollen;
  * fehlt einer in der Liste, die hier ohnehin neu gelesen wird, wird nichts gelöscht, und der Fehler nennt ihn in `fehlend`.
  * Höchstens eine Anfrage, ohne Weiterleitung und Wiederholung (requestOnce); `fetchImpl` gilt nur fürs Lesen, `deleteImpl`
- * ist für Tests. Vorher sichern muss der Aufrufer. Ist sicher nichts gelöscht (Fehler vor dem Aufruf oder Absage 4xx von
- * Gmail selbst), trägt der Fehler `nichtsGeschrieben: true`; jede andere Antwort ist unklar.
+ * ist für Tests. Vorher sichern muss der Aufrufer. Ist sicher nichts gelöscht (Fehler vor dem Aufruf oder Absage 4xx außer 421
+ * von Gmail selbst), trägt der Fehler `nichtsGeschrieben: true`; jede andere Antwort ist unklar.
  * @returns {Promise<{ draftId: string, mailbox: string }>}
  */
 export async function deleteCheckedDraft({ token, expectedMailbox, draftId, messageId, threadId, previousRaw, pending = [], fetchImpl = fetch, deleteImpl = requestOnce }) {
@@ -576,8 +592,9 @@ export async function deleteCheckedDraft({ token, expectedMailbox, draftId, mess
   }
   if (res.ok) return { draftId, mailbox: want };
   const json = await res.json().catch(() => null);
-  // Nur eine Absage, die erkennbar von Gmail kommt, belegt „nichts gelöscht“; Weiterleitung, 421 oder eine HTML-Seite nicht
-  if (res.status < 400 || res.status >= 500 || !isGmailError(json, res.status)) throw unklar(apiReason(token, res.status, json));
+  // Nur eine Absage, die erkennbar von Gmail kommt, belegt „nichts gelöscht“; Weiterleitung, 421 (auch mit Fehler-JSON, S573)
+  // oder eine HTML-Seite nicht
+  if (isUnclearStatus(res.status) || res.status < 400 || res.status >= 500 || !isGmailError(json, res.status)) throw unklar(apiReason(token, res.status, json));
   throw Object.assign(new Error(`Gmail-Entwurf: API ${res.status}: ${json.error.message.slice(0, 200)}; nichts gelöscht`), { nichtsGeschrieben: true });
 }
 
@@ -652,10 +669,10 @@ export const GMAIL_HISTORY_INVALID = 'GMAIL_HISTORY_INVALID';
 
 /**
  * `notFound`: Gmail selbst meldet, dass es das Objekt nicht gibt (JSON-Fehler 404 „notFound“). `status` 404 allein kann auch
- * die Seite eines Proxys oder eine unlesbare Antwort sein.
+ * die Seite eines Proxys oder eine unlesbare Antwort sein. `network`: keine ganze Antwort bekommen (networkFailure), sonst null.
  */
 export class GmailReadError extends Error {
-  constructor(message, { status = null, scope = false, code = null, notFound = false } = {}) { super(message); this.status = status; this.scope = scope; this.code = code; this.notFound = notFound; }
+  constructor(message, { status = null, scope = false, code = null, notFound = false, network = null } = {}) { super(message); this.status = status; this.scope = scope; this.code = code; this.notFound = notFound; this.network = network; }
 }
 /** Fehlerantwort in Gmails Form ({ error: { code, message, … } }), passend zum HTTP-Status? */
 const isGmailError = (json, status) => json?.error?.code === status && typeof json.error.message === 'string';
@@ -968,13 +985,14 @@ async function rawGet({ token, mailbox, path, params = {}, fetchImpl = fetch, ti
   try {
     res = await (isServiceToken(token) ? mailServiceFetch : fetchImpl)(u.href, { method: 'GET', headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(timeoutMs) });
   } catch (e) {
-    throw new GmailReadError(`Gmail nicht erreichbar: ${e?.cause?.code ?? e?.name ?? 'Fehler'}`);
+    throw new GmailReadError(`Gmail nicht erreichbar: ${e?.cause?.code ?? e?.name ?? 'Fehler'}`, { network: networkFailure(e) });
   }
   // Ein Abbruch NACH den Kopfzeilen (Timeout, Verbindung) ist ein Fehler, nie eine leere Antwort:
   // sonst sähe eine abgebrochene Liste aus wie „keine neuen Mails“ und die Zeitgrenze rückte vor.
   let json = null;
   let bodyError = null;
-  try { json = await res.json(); } catch (e) { bodyError = e?.name === 'SyntaxError' ? 'kein JSON' : (e?.cause?.code ?? e?.name ?? 'Abbruch'); }
+  let network = null;
+  try { json = await res.json(); } catch (e) { network = networkFailure(e); bodyError = e?.name === 'SyntaxError' ? 'kein JSON' : (e?.cause?.code ?? e?.name ?? 'Abbruch'); }
   if (!res.ok) {
     const msg = String(json?.error?.message ?? res.status).slice(0, 200);
     const scope = res.status === 403 && /insufficient|scope|permission/i.test(msg);
@@ -985,7 +1003,7 @@ async function rawGet({ token, mailbox, path, params = {}, fetchImpl = fetch, ti
     throw new GmailReadError(`Gmail API ${res.status}: ${msg}`, { status: res.status, scope: scope || ms?.scope === true, code, notFound: isNotFound(json, res.status) });
   }
   if (bodyError || !json || typeof json !== 'object' || Array.isArray(json)) {
-    throw new GmailReadError(`Gmail-Antwort unvollständig (${bodyError ?? 'kein Objekt'})`, { status: res.status });
+    throw new GmailReadError(`Gmail-Antwort unvollständig (${bodyError ?? 'kein Objekt'})`, { status: res.status, network });
   }
   return json;
 }

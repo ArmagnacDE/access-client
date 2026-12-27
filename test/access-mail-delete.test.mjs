@@ -532,6 +532,25 @@ test('echter Server: ein DELETE löst genau eine Anfrage aus, auch bei Weiterlei
   }
 });
 
+test('S573: 421 mit Fehler-JSON in Gmails Form ist unklar, Exit 1 statt 4; ist der Entwurf danach weg, gilt er als gelöscht', async (t) => {
+  for (const [name, weg, exit, soll] of [['noch da', false, 1, 'unklar'], ['weg', true, 0, 'gelöscht']]) {
+    await t.test(name, async (t2) => {
+      const { env, dir } = setup(t2);
+      const { anfragen, f, base } = await loeschServer(t2, (req, res) => {
+        if (weg) delete base.mails.alt1;
+        res.writeHead(421, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: { code: 421, message: 'Misdirected Request' } }));
+      });
+      const r = await call(runMail, loeschen(1), { fetchImpl: f, deleteImpl: undefined, env });
+      assert.deepEqual(anfragen, ['DELETE drafts/r-1']);
+      assert.equal(r.code, exit, r.err);
+      assert.deepEqual(status(r), [soll]);
+      if (!weg) assert.match(r.json.entwuerfe[0].grund, /API 421; Entwurf evtl\. gelöscht.*NICHT wiederholen/);
+      assert.ok(!/nichts gelöscht|kein Entwurf gelöscht/.test(r.err + r.out));
+      assert.equal(sicherungen(dir).length, 1);
+    });
+  }
+});
+
 test('echter Server: 204 gelöscht, Absage in Gmails Form sicher nicht gelöscht, Absage als HTML und Abbruch unklar; je eine Anfrage', async (t) => {
   const faelle = {
     204: [(res) => res.writeHead(204).end(), 0, 'gelöscht'],

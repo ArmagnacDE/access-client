@@ -85,9 +85,19 @@ export function assertNoSend(path) {
   return raw;
 }
 
+/**
+ * Entwurfs-ID als Regex-Quelltext, ohne eigene Gruppe. Neben der üblichen Form nennt Gmail für manche Entwürfe „s:<Ziffern>“
+ * (S582, am echten Postfach gemessen 27.12.2026; woher sie kommt, ist nicht belegt). Nur diese Form kommt dazu, und nur
+ * für Entwürfe: Nachrichten- und Verlaufs-IDs prüft GMAIL_ID_RE.
+ */
+const DRAFT_ID = '(?:[A-Za-z0-9_-]{1,200}|s:[0-9]{1,198})';
+const DRAFT_ID_RE = new RegExp(`^${DRAFT_ID}$`);
+
 // Schreibende Pfade: nur Entwürfe anlegen (drafts) und ändern (drafts/<id>). Alles andere ist ein neuer
 // Zweck und braucht eine bewusste Änderung hier, nicht nur einen neuen Aufruf.
-const WRITE_PATH = /^drafts(\/[A-Za-z0-9_-]+)?$/;
+const WRITE_PATH = new RegExp(`^drafts(?:/${DRAFT_ID})?$`);
+/** Geprüfter Pfad für die Adresse, je Teil kodiert: „s:1“ geht als „s%3A1“ hinaus, wie bei Googles eigenem Client. */
+const urlPath = (path) => String(path).split('/').map(encodeURIComponent).join('/');
 const WRITE_METHODS = new Set(['POST', 'PUT']);
 
 // Wer wissen muss, ob schon geschrieben wurde (access-mail, S361), hängt sich hier ein statt an fetchImpl: Mit
@@ -134,7 +144,7 @@ export async function gmailPost({ token, mailbox = 'me', path, body, method = 'P
   if (!WRITE_METHODS.has(m)) throw new Error(`Gmail: Methode ${m} nicht erlaubt (nur POST/PUT für Entwürfe)`);
   if (!WRITE_PATH.test(String(path))) throw new Error(`Gmail: schreibender Pfad „${String(path).slice(0, 80)}“ nicht erlaubt (nur drafts, drafts/<id>)`);
   if (!token) throw new Error('Gmail: kein Zugangstoken');
-  const url = `${GMAIL_USERS}${encodeURIComponent(mailbox)}/${path}`;
+  const url = `${GMAIL_USERS}${encodeURIComponent(mailbox)}/${urlPath(path)}`;
   draftWrites.getStore()?.();
   const senden = isServiceToken(token) ? mailServiceFetch : isNodeFetch(fetchImpl) ? sendDraftOnce : fetchImpl;
   const res = await senden(url, {
@@ -153,7 +163,6 @@ export async function gmailPost({ token, mailbox = 'me', path, body, method = 'P
 // Löschen: einziger Weg, bewusst neben gmailPost und nicht exportiert. Der Pfad entsteht hier aus der Entwurfs-ID, eine
 // Methode oder ein Pfad ist nicht übergebbar; Mails, Verläufe, Papierkorb und Sammel-Löschen sind damit unerreichbar.
 // drafts.delete löscht sofort und endgültig (kein Papierkorb) und braucht nur gmail.compose.
-const DRAFT_ID_RE = /^[A-Za-z0-9_-]{1,200}$/;
 const ANSWER_MAX = 64 * 1024; // so viel einer Antwort wird behalten; mehr ist keine Gmail-Antwort auf ein Löschen
 const DRAFT_ANSWER_MAX = 16 * 1024 * 1024; // Antwort auf Anlegen/Ändern: nur gegen Unsinn, vorher (fetch) ohne Grenze
 
@@ -193,7 +202,7 @@ function gmailDeleteDraft({ token, mailbox, draftId, deleteImpl, signal = AbortS
   const path = `drafts/${draftId}`;
   assertNoSend(path);
   assertNoSend(mailbox);
-  return (isServiceToken(token) ? mailServiceFetch : deleteImpl)(`${GMAIL_USERS}${encodeURIComponent(mailbox)}/${path}`, {
+  return (isServiceToken(token) ? mailServiceFetch : deleteImpl)(`${GMAIL_USERS}${encodeURIComponent(mailbox)}/${urlPath(path)}`, {
     method: 'DELETE', headers: { Authorization: `Bearer ${token}` }, signal,
   });
 }
@@ -431,7 +440,8 @@ async function findDraft({ token, mailbox, messageId, threadId, fetchImpl }) {
   const treffer = liste.filter((d) => d.message.id === messageId);
   if (!treffer.length) throw new Error('Gmail-Entwurf: kein Entwurf mit dieser Nachrichten-ID (inzwischen bearbeitet, gesendet oder gelöscht)');
   if (treffer.length > 1) throw new Error(`Gmail-Entwurf: Nachrichten-ID passt zu ${treffer.length} Entwürfen, nicht eindeutig`);
-  if (treffer[0].message.threadId !== threadId || !GMAIL_ID_RE.test(treffer[0].id)) throw new Error('Gmail-Entwurf: Entwurf liegt in einem anderen Verlauf');
+  if (treffer[0].message.threadId !== threadId) throw new Error('Gmail-Entwurf: Entwurf liegt in einem anderen Verlauf');
+  if (!DRAFT_ID_RE.test(treffer[0].id)) throw new Error('Gmail-Entwurf: Gmail nennt für diesen Entwurf eine Entwurfs-ID in unbekannter Form');
   return { id: treffer[0].id, liste };
 }
 
@@ -978,7 +988,7 @@ async function rawGet({ token, mailbox, path, params = {}, fetchImpl = fetch, ti
   if (!token) throw new GmailReadError('Gmail: kein Zugangstoken');
   assertNoSend(path);
   assertNoSend(mailbox);
-  const u = new URL(`https://gmail.googleapis.com/gmail/v1/users/${encodeURIComponent(mailbox)}/${path}`);
+  const u = new URL(`https://gmail.googleapis.com/gmail/v1/users/${encodeURIComponent(mailbox)}/${urlPath(path)}`);
   for (const [k, v] of Object.entries(params)) {
     if (v == null) continue;
     for (const x of Array.isArray(v) ? v : [v]) u.searchParams.append(k, String(x));

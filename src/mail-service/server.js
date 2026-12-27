@@ -24,7 +24,9 @@ const DOMAIN_RE = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/;
 const EMAIL_RE = /^[a-z0-9._%+-]{1,64}@([a-z0-9-]+(\.[a-z0-9-]+)+)$/;
 const ID = '[A-Za-z0-9_-]{1,200}';
 const READ_ROUTE = new RegExp(`^(profile|labels|history|messages|messages/${ID}|messages/${ID}/attachments/[A-Za-z0-9_-]{1,1000}|threads/${ID})$`);
-const DRAFT_ROUTE = new RegExp(`^drafts(/(${ID}))?$`);
+// Eine Entwurfs-ID „s:<Ziffern>“ (S582) kommt mit kodiertem Doppelpunkt an; keine andere Kodierung passt. Die dekodierte ID
+// prüft gmail.js noch einmal
+const DRAFT_ROUTE = new RegExp(`^drafts(/(${ID}|s(?::|%3[Aa])[0-9]{1,198}))?$`);
 const RAW_MAX = 36 * 1024 * 1024;     // base64url eines Entwurfs mit 25 MB Anhang
 const BODY_MAX = RAW_MAX + 4096;
 const CALLER_RE = /[^A-Za-z0-9._:@-]/g;
@@ -227,7 +229,7 @@ export function createMailService({ config, getToken, fetchImpl = fetch, deleteI
     }
     const d = DRAFT_ROUTE.exec(rest);
     if (!d) throw new Absage(403, `${method} ${info.route} gibt es hier nicht (nur Lesen und Entwürfe)`);
-    const draftId = d[2] ?? null;
+    const draftId = d[2] == null ? null : decodeURIComponent(d[2]);
     if (method === 'GET') {
       checkServiceDraftsGet({ draftId, params });               // vor dem Token (Codex S560 B3)
       const token = await getToken(info.mailbox, GMAIL_COMPOSE);
@@ -241,7 +243,7 @@ export function createMailService({ config, getToken, fetchImpl = fetch, deleteI
       // Ersetzen überschreibt einen Entwurf unwiederbringlich: zählt wie Löschen (Fable S560, Grenze 5/50 je Socket)
       if (method === 'PUT' && !darfLoeschen(ctx.socket)) throw new Absage(429, `höchstens ${config.draftDeletes.perMinute} Entwürfe je Minute und ${config.draftDeletes.perDay} je Tag löschen oder ersetzen; nichts geändert`);
       const token = await getToken(info.mailbox, GMAIL_COMPOSE);
-      const r = await vonGmail(gmailPost({ token, mailbox: info.mailbox, method, path: rest, body, fetchImpl }), `Entwurf evtl. ${draftId ? 'ersetzt' : 'angelegt'}, nicht wiederholen`);
+      const r = await vonGmail(gmailPost({ token, mailbox: info.mailbox, method, path: draftId ? `drafts/${draftId}` : 'drafts', body, fetchImpl }), `Entwurf evtl. ${draftId ? 'ersetzt' : 'angelegt'}, nicht wiederholen`);
       return { status: r.status, body: await r.json().catch(() => fehlerRumpf(502, 'Antwort von Gmail ohne JSON')) };
     }
     if (method === 'DELETE' && draftId) {

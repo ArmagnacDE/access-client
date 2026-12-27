@@ -26,7 +26,7 @@ const KONFIG = {
 };
 
 /** Google-Attrappe. tokens: refresh_token → { scope, email }; mails: id → { labels, from, subject, text }. */
-function google({ tokens, mails = {}, files = {} }) {
+function google({ tokens, mails = {}, files = {}, quota }) {
   const log = [];
   const tokenOf = new Map();
   const f = async (url, init = {}) => {
@@ -73,7 +73,7 @@ function google({ tokens, mails = {}, files = {} }) {
     if (u.host === 'www.googleapis.com' && u.pathname.startsWith('/drive/v3/')) {
       const p = u.pathname.slice('/drive/v3/'.length);
       if (!who.scope.includes('drive.readonly')) return ok({ error: { message: 'Request had insufficient authentication scopes.' } }, 403);
-      if (p === 'about') return ok({ user: { emailAddress: who.email } });
+      if (p === 'about') return ok(u.searchParams.get('fields') === 'storageQuota' ? { storageQuota: quota() } : { user: { emailAddress: who.email } });
       if (p === 'files') return ok({ files: Object.values(files).map(({ id, name, mimeType }) => ({ id, name, mimeType })) });
       const fm = /^files\/([^/]+)(\/export)?$/.exec(p);
       const file = fm && files[fm[1]];
@@ -227,6 +227,39 @@ test('drive search/list und sheets tabs/get mit Identitätsprüfung über Drive 
   assert.deepEqual(werte.json.werte, [['a', 'b'], ['1', '2']]);
   assert.ok(f.log.filter((c) => c.path === '/drive/v3/about').length >= 4, 'Identität je Aufruf geprüft');
   assert.ok(f.log.every((c) => c.method === 'GET' || c.host === 'oauth2.googleapis.com'));
+});
+
+test('drive quota: Speicherstand lesbar und in Bytes, Identität geprüft, nur GET', async (t) => {
+  const { env } = setup(t, { 'token-read-owner.json': 'rt-s', 'token-read-mail.json': 'rt-mail' });
+  const TB = 1024 ** 4;
+  let stand = { limit: String(10 * TB), usage: String(2.5 * TB), usageInDrive: String(2 * TB), usageInDriveTrash: '0' };
+  const f = google({ tokens: { 'rt-s': tok(BOX.owner), 'rt-mail': tok(BOX.mail) }, quota: () => stand });
+  const r = await call(['drive', 'quota'], { fetchImpl: f, env });
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.json.konto, BOX.owner);
+  assert.deepEqual(r.json.speicher, {
+    limit: { lesbar: '10.00 TiB', bytes: 10 * TB }, belegt: { lesbar: '2.50 TiB', bytes: 2.5 * TB }, frei: { lesbar: '7.50 TiB', bytes: 7.5 * TB },
+    belegtInDrive: { lesbar: '2.00 TiB', bytes: 2 * TB }, papierkorb: { lesbar: '0 B', bytes: 0 },
+  });
+  assert.equal(f.log.filter((c) => c.path === '/drive/v3/about').length, 2, 'Identität und Speicherstand');
+  assert.ok(f.log.every((c) => c.method === 'GET' || c.host === 'oauth2.googleapis.com'));
+  assert.equal((await call(['drive', '--as', 'mail', 'quota'], { fetchImpl: f, env })).json.konto, BOX.mail);
+  assert.equal((await call(['drive', 'quota', 'zuviel'], { fetchImpl: f, env })).code, 2);
+
+  // Über dem Limit bleibt „frei“ negativ, statt als 0 zu erscheinen.
+  stand = { limit: '1000', usage: '3048' };
+  assert.deepEqual((await call(['drive', 'quota'], { fetchImpl: f, env })).json.speicher.frei, { lesbar: '-2.00 KiB', bytes: -2048 });
+});
+
+test('drive quota: ohne Limit kein erfundener freier Platz, unlesbare Antwort ist ein Fehler', async (t) => {
+  const { env } = setup(t, { 'token-read-owner.json': 'rt-s' });
+  let stand;
+  const f = google({ tokens: { 'rt-s': tok(BOX.owner) }, quota: () => stand });
+  const mit = (quota) => { stand = quota; return call(['drive', 'quota'], { fetchImpl: f, env }); };
+  const s = (await mit({ usage: '1536' })).json.speicher;
+  assert.deepEqual([s.limit, s.frei, s.papierkorb], [null, null, null]);
+  assert.deepEqual(s.belegt, { lesbar: '1.50 KiB', bytes: 1536 });
+  for (const bad of [undefined, {}, { usage: 'x' }, { usage: '1', limit: '' }]) assert.match((await mit(bad)).err, /Speicherstand/);
 });
 
 test('accounts zeigt Konten ohne Geheimnisse; Aufruf- und Konfigurationsfehler', async (t) => {

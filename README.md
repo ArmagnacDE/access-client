@@ -221,11 +221,16 @@ access-read mail <konto> show <mail-id> [--max-chars 20000] [--html]
 access-read mail <konto> thread <verlauf-id> [--max-chars 8000]
 access-read mail <konto> attachment <mail-id> <anhang-id> --out <datei>
 access-read drive [--as <konto>] search <text> | query <drive-abfrage> | list <ordner> | info <datei> | get <datei> [--out <datei>]
+access-read drive [--as <konto>] quota
 access-read sheets [--as <konto>] tabs <sheet> | get <sheet> <bereich> [--unformatted]
 ```
 
 `<konto>` ist ein Kontoname oder eine Adresse aus der Konfiguration. IDs dürfen Google-URLs sein (`…/d/<id>/…`,
 `…/folders/<id>`).
+
+`drive quota` zeigt Limit, Belegung und freien Platz, je lesbar (Einheiten zu 1024) und in Bytes. Bei gemeinsamem Speicher
+einer Organisation gelten `limit` und `belegt` laut Google für die ganze Organisation (Drive API, `about.storageQuota`);
+ob geteilte Ablagen mitzählen, sagt die Beschreibung nicht. Ohne Limit sind `limit` und `frei` `null`.
 
 **Was der Befehl erzwingt**
 

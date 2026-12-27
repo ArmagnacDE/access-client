@@ -55,6 +55,35 @@ export async function driveWhoami({ token, fetchImpl }) {
   return String(j?.user?.emailAddress ?? '').toLowerCase();
 }
 
+/** Größe lesbar (Einheiten zu 1024) und roh in Bytes. */
+function groesse(bytes) {
+  const e = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
+  let n = Math.abs(bytes); let i = 0;
+  while (n >= 1024 && i < e.length - 1) { n /= 1024; i++; }
+  return { lesbar: `${bytes < 0 ? '-' : ''}${i ? n.toFixed(2) : n} ${e[i]}`, bytes };
+}
+
+/**
+ * Speicherstand (Drive about, storageQuota). Bei gemeinsamem Speicher einer Organisation gelten limit und usage laut
+ * Google für die Organisation, nicht für den Nutzer. Ohne limit (unbegrenzt) sind limit und frei null.
+ */
+export async function driveQuota({ token, fetchImpl }) {
+  const { storageQuota: q } = await driveGet('about', { token, fetchImpl, params: { fields: 'storageQuota' } });
+  const zahl = (k) => {
+    if (q?.[k] == null) return null;
+    if (!/^\d+$/.test(q[k])) throw new GoogleReadError(`Drive-Speicherstand: ${k} unlesbar`);
+    return Number(q[k]);
+  };
+  const limit = zahl('limit');
+  const usage = zahl('usage');
+  if (usage == null) throw new GoogleReadError('Drive-Speicherstand: Antwort ohne usage');
+  const oder = (n) => (n == null ? null : groesse(n));
+  return {
+    limit: oder(limit), belegt: groesse(usage), frei: limit == null ? null : groesse(limit - usage),
+    belegtInDrive: oder(zahl('usageInDrive')), papierkorb: oder(zahl('usageInDriveTrash')),
+  };
+}
+
 /** Dateien zu einer Drive-Suche `q` (Drive-Abfragesprache), höchstens max. */
 export async function driveQuery({ token, q, max = 50, fetchImpl }) {
   const out = [];

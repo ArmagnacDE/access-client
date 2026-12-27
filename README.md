@@ -594,6 +594,8 @@ Einstellungen, watch, Batch und Upload gibt es dort nicht, auch nicht auf wörtl
   `CODE_MAIL_SENDERS` exportiert das Paket nicht mehr (die Hülle des Aufrufers tut es); neu `SEND_BLOCKED_DEFAULT`,
   `gmailGuardConfig()`.
 - `gmail`: `readPortalCodeMails` verlangt `codeMailSenders` als Pflichtparameter.
+- neu (v1.18.0) `access-mail draft`: nach dem Absenden immer Exit 1 mit „NICHT wiederholen“, Exit 2 und 3 nur davor (S361);
+  Entwürfe gehen mit genau einer Anfrage raus, auch bei 307, 308 und 421 (S566)
 - neu (v1.17.0) Mail-Entwurfsdienst `mail-draft-service` und Client `access-client/mail-service` (S560); `getDelegatedToken` mit `ACCESS_MAIL_SERVICE` für Gmail-Scopes nur noch Platzhalter (abschaltbar nur im Dienst: `viaMailService: false`); neu `serviceDraftsGet`, `serviceDraftDelete` in `gmail` (nur für den Dienst).
 - `gmail`: neu `createCheckedDraft` (s. o.; lehnt Zeilenumbrüche in `to`, `subject`, `cc` ab). `createDraft` bleibt
   unverändert.

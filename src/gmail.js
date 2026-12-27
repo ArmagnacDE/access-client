@@ -86,16 +86,15 @@ export function assertNoSend(path) {
 }
 
 /**
- * Entwurfs-ID als Regex-Quelltext, ohne eigene Gruppe. Neben der üblichen Form nennt Gmail für manche Entwürfe „s:<Ziffern>“
+ * Entwurfs-ID. Neben der üblichen Form nennt Gmail für manche Entwürfe „s:<Ziffern>“
  * (S582, am echten Postfach gemessen 27.12.2026; woher sie kommt, ist nicht belegt). Nur diese Form kommt dazu, und nur
  * für Entwürfe: Nachrichten- und Verlaufs-IDs prüft GMAIL_ID_RE.
  */
-const DRAFT_ID = '(?:[A-Za-z0-9_-]{1,200}|s:[0-9]{1,198})';
-const DRAFT_ID_RE = new RegExp(`^${DRAFT_ID}$`);
+const DRAFT_ID_RE = /^([A-Za-z0-9_-]{1,200}|s:[0-9]{1,198})$/;
 
 // Schreibende Pfade: nur Entwürfe anlegen (drafts) und ändern (drafts/<id>). Alles andere ist ein neuer
 // Zweck und braucht eine bewusste Änderung hier, nicht nur einen neuen Aufruf.
-const WRITE_PATH = new RegExp(`^drafts(?:/${DRAFT_ID})?$`);
+const WRITE_PATH = /^drafts(\/([A-Za-z0-9_-]+|s:[0-9]{1,198}))?$/;
 /** Geprüfter Pfad für die Adresse, je Teil kodiert: „s:1“ geht als „s%3A1“ hinaus, wie bei Googles eigenem Client. */
 const urlPath = (path) => String(path).split('/').map(encodeURIComponent).join('/');
 const WRITE_METHODS = new Set(['POST', 'PUT']);

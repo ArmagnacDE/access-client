@@ -98,10 +98,11 @@ async function dienst(t, stand = mails()) {
   const sock = path.join(tmpDir('draft-id-', t), 's.sock');
   const g = google({ mails: stand });
   const audit = [];
+  const tokenRufe = [];
   const key = { ...SA_KEY, client_email: `draft-id-${++nr}@p.iam.gserviceaccount.com` };
   const svc = createMailService({
     config: validateServiceConfig({ domains: [DOM], blockedLabel: 'agent-no-read' }),
-    getToken: (mailbox, scope) => getDelegatedToken({ key, sub: mailbox, scopes: [scope], fetchImpl: g, viaMailService: false }),
+    getToken: (mailbox, scope) => tokenRufe.push(scope) && getDelegatedToken({ key, sub: mailbox, scopes: [scope], fetchImpl: g, viaMailService: false }),
     fetchImpl: g, deleteImpl: g, audit: (e) => audit.push(e),
   });
   const server = http.createServer((req, res) => svc.handle(req, res, { socket: 'test' }));
@@ -118,7 +119,7 @@ async function dienst(t, stand = mails()) {
     req.on('error', fehler);
     req.end(body == null ? undefined : JSON.stringify(body));
   });
-  return { g, audit, roh };
+  return { g, audit, tokenRufe, roh };
 }
 const amDienstVorbei = async () => { throw new Error('am Dienst vorbei'); };
 
@@ -143,11 +144,12 @@ test('über den Entwurfsdienst: Probelauf, Ersetzen, Nachlesen und Löschen mit 
 });
 
 test('Dienst: nur s:<Ziffern> kommt neu dazu, roh oder als %3A; alles andere und Senden abgelehnt, ohne Google zu fragen', async (t) => {
-  const { g, roh } = await dienst(t);
+  const { g, tokenRufe, roh } = await dienst(t);
   const body = { id: ID, message: { raw: RAW } };
   for (const form of [ID, KODIERT, KODIERT.replace('%3A', '%3a')]) assert.equal(await roh('GET', `drafts/${form}?format=minimal`), 200, form);
   assert.equal(await roh('PUT', `drafts/${KODIERT}`, { ...body, id: KODIERT }), 400, 'id im Rumpf ist die unkodierte');
   g.log.length = 0;
+  tokenRufe.length = 0;
   for (const id of ['s%253A1', 's%3A', 's%3A1a', 's%3A1%2Fsend', 's%3A1%3Asend', 's%3Asend', '%73%3A1', 'r%2D1', 'a%3A1', 's%2F1', 's%3A1.', 's%3A1%20', 's%3A1/send', 's:1:send', 'send', 'send:1', 'send%3A1']) {
     for (const method of ['GET', 'PUT', 'DELETE', 'POST']) {
       const s = await roh(method, `drafts/${id}${method === 'GET' ? '?format=minimal' : ''}`, method === 'GET' || method === 'DELETE' ? null : body);
@@ -157,7 +159,8 @@ test('Dienst: nur s:<Ziffern> kommt neu dazu, roh oder als %3A; alles andere und
   assert.equal(await roh('POST', `drafts/${KODIERT}`, body), 405);
   for (const p of ['messages/s%3A1?format=full', 'messages/s:1?format=full', 'threads/s%3A1', 'threads/s:1']) assert.equal(await roh('GET', p), 403, p);
   assert.equal(await roh('POST', 'drafts', { message: { raw: RAW, threadId: 's:1' } }), 400, 'Verlaufs-ID so streng wie vorher');
-  assert.equal(g.log.length, 0, 'nicht einmal ein Token geholt');
+  assert.equal(g.log.length, 0);
+  assert.deepEqual(tokenRufe, [], 'nicht einmal ein Token geholt');
 });
 
 test('jede andere Form bleibt an jeder Prüfstelle gesperrt, ohne Anfrage', async () => {
@@ -181,6 +184,24 @@ test('jede andere Form bleibt an jeder Prüfstelle gesperrt, ohne Anfrage', asyn
   // Versand bleibt gesperrt
   for (const p of ['drafts/send', 'drafts/s:1/send', 'drafts/s:1:send', 'drafts/send:1', 'drafts/s%3A1%2Fsend']) await assert.rejects(gmailPost({ ...o, path: p, body: {} }), { name: 'GmailSendBlockedError' }, p);
   assert.equal(rief, 0);
+});
+
+test('Längen: s: mit 198 Ziffern und führenden Nullen geht an jeder Prüfstelle; gmailPost nimmt alte IDs so lang wie vorher', async () => {
+  const wege = [];
+  const f = async (url, init) => { wege.push(`${init.method} ${new URL(url).pathname.split('/').at(-1)}`); return { ok: true, status: 200, json: async () => ({}) }; };
+  for (const id of [`s:${'9'.repeat(198)}`, 's:007']) {
+    const kodiert = id.replace(':', '%3A');
+    assert.equal(parseTargets({ drafts: [`${id}@alt1.0123456789ab`], apply: true })[0].entwurfId, id);
+    assert.equal(checkServiceDraftsGet({ draftId: id, params: { format: 'minimal' } }).path, `drafts/${id}`);
+    wege.length = 0;
+    await gmailPost({ token: 'T', mailbox: 'a@example.org', method: 'PUT', path: `drafts/${id}`, body: {}, fetchImpl: f });
+    await serviceDraftDelete({ token: 'T', mailbox: 'a@example.org', draftId: id, deleteImpl: f });
+    assert.deepEqual(wege, [`PUT ${kodiert}`, `DELETE ${kodiert}`]);
+  }
+  const lang = 'r'.repeat(201);
+  wege.length = 0;
+  await gmailPost({ token: 'T', mailbox: 'a@example.org', method: 'PUT', path: `drafts/${lang}`, body: {}, fetchImpl: f });
+  assert.deepEqual(wege, [`PUT ${lang}`]);
 });
 
 test('ungültige Entwurfs-ID und anderer Verlauf: getrennte Meldungen, beide ändern nichts', async (t) => {

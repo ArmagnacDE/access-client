@@ -183,7 +183,7 @@ const COMMANDS = {
 
 const ERR_MAX = 2000; // mehr als bei access-read: Die Meldung nennt evtl. mehrere Dateinamen, IDs und den Pfad der Sicherung
 const errorText = (t) => redact(String(t)).slice(0, ERR_MAX);
-const AFTER_WRITE = 'Fehler, nachdem der Entwurf an Gmail abgesendet war; NICHT wiederholen, erst im Postfach nachsehen. Grund: ';
+const AFTER_WRITE = 'Fehler, nachdem der Entwurf abgesendet war; NICHT wiederholen, erst im Postfach nachsehen. Grund: ';
 /** „nichts angelegt/geändert“ aus dem Text eines Helfers nehmen: Nach dem Absenden stimmt es nicht mehr. */
 const withoutClaim = (t) => String(t).replace(/[;,]?\s*nichts (?:angelegt|geändert)/gi, '');
 /**

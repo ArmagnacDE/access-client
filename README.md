@@ -84,8 +84,8 @@ export * from 'access-client/gmail';
   Mail-Entwurfsdienst, weil `fetch` einer 307/308 folgt und bei 421 von selbst wiederholt, jeweils mit dem ganzen Entwurf.
   Antwortet Gmail mit 3xx oder 421, wirft `gmailPost` (`status` am Fehler), der Ausgang ist unklar. Die Antwort hat nur `ok`,
   `status` und `json()`. Ein eigener `fetchImpl` bleibt der Transport (so ersetzen ihn Tests): Weiterleitungen sind dort aus
-  (`redirect: 'manual'`), die Wiederholung bei 421 lässt sich nicht abschalten, wenn er selbst `fetch` ruft. Ersetzt ein Test
-  das globale `fetch`, muss das nach dem Laden von `access-client/gmail` geschehen, sonst ginge das Schreiben ins echte Netz.
+  (`redirect: 'manual'`), die Wiederholung bei 421 lässt sich nicht abschalten, wenn er selbst `fetch` ruft. Auch ein
+  ersetztes globales `fetch` bleibt der Transport, egal ob vor oder nach dem Laden ersetzt.
 - **Entwurf ersetzen (ab v1.14.0):** `updateCheckedDraft({ …wie oben, messageId, previousRaw, reply: { threadId, … } })`
   ändert genau den Entwurf mit dieser Nachrichten-ID in diesem Verlauf (PUT `drafts/<id>`), mit denselben Prüfungen und
   ohne zweiten Versuch. Die Entwurfs-ID löst `resolveDraftId` vorher auf (holt nur IDs, festes `fields`). Direkt vor dem

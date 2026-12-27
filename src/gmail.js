@@ -96,9 +96,11 @@ const draftWrites = new AsyncLocalStorage();
 /** `fn` ausführen; `onWrite` läuft darin direkt vor jedem Absenden an drafts (POST) bzw. drafts/<id> (PUT). */
 export const watchDraftWrites = (onWrite, fn) => draftWrites.run(onWrite, fn);
 
-// Nodes eigenes fetch, festgehalten beim Laden: Wer es (oder nichts) angibt, bekommt zum Schreiben sendDraftOnce. Ein anderer
-// fetchImpl, auch ein später ersetztes globales fetch, bleibt der Transport (Tests, eigene Hüllen).
-const nodeFetch = globalThis.fetch;
+// Ist f Nodes eigenes fetch? Dann schreibt sendDraftOnce. Jedes andere, auch ein ersetztes globales fetch, bleibt der Transport
+// (Tests, eigene Hüllen). Erkannt am Quelltext, nicht durch Vergleich mit globalThis.fetch: Das kann beim Laden oder beim Aufruf
+// eine Attrappe sein (Codex PR #29 B1). Den internen Pfad kann nur Node laden (gleich in v22, v24 und main, Stand 27.12.2026);
+// ändert Node ihn, werden die Tests in test/draft-send-once.test.mjs rot.
+const isNodeFetch = (f) => typeof f === 'function' && Function.prototype.toString.call(f).includes('internal/deps/undici');
 
 /**
  * Die gemeinsame Hülle für schreibende Gmail-Aufrufe (createDraft, createCheckedDraft; updateCheckedDraft mit PUT
@@ -119,7 +121,7 @@ export async function gmailPost({ token, mailbox = 'me', path, body, method = 'P
   if (!token) throw new Error('Gmail: kein Zugangstoken');
   const url = `${GMAIL_USERS}${encodeURIComponent(mailbox)}/${path}`;
   draftWrites.getStore()?.();
-  const senden = isServiceToken(token) ? mailServiceFetch : fetchImpl === nodeFetch ? sendDraftOnce : fetchImpl;
+  const senden = isServiceToken(token) ? mailServiceFetch : isNodeFetch(fetchImpl) ? sendDraftOnce : fetchImpl;
   const res = await senden(url, {
     method: m,
     redirect: 'manual',

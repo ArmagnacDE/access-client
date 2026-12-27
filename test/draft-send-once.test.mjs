@@ -202,3 +202,24 @@ test('S566: eigener fetchImpl bleibt der Transport, mit redirect: manual; 307 un
     assert.deepEqual(rufe.map((i) => [i.method, i.redirect]), [['POST', 'manual']]);
   }
 });
+
+// Codex B1 (PR #29): Welcher Transport gilt, darf nicht davon abhängen, was beim Laden des Moduls als fetch dastand.
+test('S566 (Codex B1): fetch beim Laden ersetzt, danach wieder echt: bei 421 trotzdem genau eine Anfrage', async (t) => {
+  const s = await lokalesGoogle(t, erstMit(421));
+  const at = await token();
+  const m = t.mock.method(globalThis, 'fetch', async () => { throw new Error('Attrappe'); });
+  const frisch = await import('../src/gmail.js?s566=restored');
+  m.mock.restore();
+  await assert.rejects(frisch.gmailPost({ token: at, mailbox: BOX, path: 'drafts', body: {} }), (e) => e.status === 421);
+  assert.deepEqual(s.wege(), ['POST drafts']);
+});
+
+test('S566 (Codex B1): Attrappe schon beim Laden da: sie bleibt der Transport, nichts geht über node:https', async (t) => {
+  const direkt = t.mock.method(https, 'request', () => { throw new Error('am fetch vorbei'); });
+  const attrappe = async () => ({ ok: true, status: 200, json: async () => ({ id: 'r-1' }) });
+  t.mock.method(globalThis, 'fetch', attrappe);
+  const frisch = await import('../src/gmail.js?s566=mocked');
+  for (const x of [{}, { fetchImpl: globalThis.fetch }]) assert.equal((await frisch.gmailPost({ token: 'T', path: 'drafts', body: {}, ...x })).status, 200);
+  assert.equal(globalThis.fetch.mock.callCount(), 2);
+  assert.equal(direkt.mock.callCount(), 0);
+});

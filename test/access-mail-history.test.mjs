@@ -136,7 +136,7 @@ test('1: Zitat aus einem anderen Gespräch bleibt, wenn es vor der ersten intern
   assert.equal(count(body, 'BESTÄTIGUNG'), 2);
 });
 test('1: --replace lässt nichts anders wegfallen als das Anlegen (der alte Entwurf trägt dasselbe Zitat)', async (t) => {
-  const mails = thread({ text: 'EINS: Frage.\n\n> Zeile aus einem anderen Gespräch\nMehr dazu.' }, { from: SHOP, to: ERIKA, text: ZWEI }, { text: DREI });
+  const mails = thread({ text: 'EINS: Frage.\n\n> Meine Antwort\n> Zeile aus einem anderen Gespräch\n> Nina\nMehr dazu.' }, { from: SHOP, to: ERIKA, text: ZWEI }, { text: DREI });
   for (const own of Object.values(OWN)) {
     const f = google({ mails });
     const a = await draft(t, mails, own, f);

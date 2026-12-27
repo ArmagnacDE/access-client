@@ -109,12 +109,12 @@ const NOTE = /^\[(?:Nachricht ohne Text|Rest dieser Nachricht fehlt, zu lang|Die
 /**
  * Nachrichten ohne die, deren Zitat etwas zeigt, das nicht jeder Empfänger kennt. ownPart nimmt nur wörtliche Zitate am Ende heraus;
  * verändertes oder Weitergeleitetes bliebe sonst stehen. Ab der ersten nicht geteilten Nachricht muss darum jede zitierte Zeile
- * belegt sein; eine ältere kann sie nicht zitieren. Aus Entwürfen (nie gesendet, ohne feste Zeit) darf keine Zeile dastehen. Fällt eine
- * Nachricht weg, dann ganz: Eine gekürzte hielte die App für geändert.
+ * belegt sein; eine ältere kann sie nicht zitieren. Ein Zitat, von dem alles Unbelegte in einem Entwurf steht, ist eines aus dem Entwurf (eine
+ * gleiche Grußzeile allein genügt nicht). Fällt eine Nachricht weg, dann ganz: Eine gekürzte hielte die App für geändert.
  */
 function withoutLeaks(all, visible, drafts) {
   const unsent = drafts.flatMap((m) => ownVersions(m).map((t) => joined(plainWords(t))));
-  const isUnsent = (l) => { const w = plainWords(l); return w.length > 0 && unsent.some((t) => t.includes(joined(w))); };
+  const isUnsent = (l) => unsent.some((t) => t.includes(joined(plainWords(l))));
   let shared = visible;
   if (shared.length === all.length && !unsent.length) return shared;
   for (;;) {
@@ -124,7 +124,12 @@ function withoutLeaks(all, visible, drafts) {
     const written = lineChecker(shared, texts);
     // Was ältere Nachrichten zitieren (etwa eine Bestellbestätigung), kennen die Empfänger auch
     const known = lineChecker(shared, [...texts, ...older.map((b) => b.body)]);
-    const next = shared.filter((b) => splitQuotedLines(b.body).quoted.every((l) => (isUnsent(l) ? written(l) : older.includes(b) || known(l))));
+    const next = shared.filter((b) => {
+      const { quoted } = splitQuotedLines(b.body);
+      if (!older.includes(b) && !quoted.every(known)) return false;
+      const open = unsent.length ? quoted.filter((l) => plainWords(l).length && !written(l)) : [];
+      return !open.length || !open.every(isUnsent);
+    });
     if (next.length === shared.length) return shared;
     shared = next;
   }

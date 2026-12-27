@@ -373,12 +373,15 @@ access-mail draft --from <postfach> --reply-to <mail-id> (--body … | --body-fi
   - *Wer was sieht:* Mit geht nur, woran **jeder** Empfänger des Entwurfs (An und Cc, auch bei `--to`/`--cc`) beteiligt war
     (From, Reply-To, To oder Cc). Der Rest fehlt, z. B. eine Weiterleitung an die Spedition; eine unlesbare Kopfzeile zählt als
     nicht beteiligt. Nie dabei: Papierkorb, Entwürfe, Bcc. Ein Verlauf mit einer Sicherheitsmail ist wie bisher ganz gesperrt.
-    Wiederholt eine Nachricht in ihrem Zitat Text aus einer solchen fehlenden (verändert oder weitergeleitet), fehlt sie auch.
-    Das ist strenger als in der App; erkannt wird es an sechs gleichen Wörtern am Stück, umformulierter Text also nicht.
+    Ab der ersten solchen fehlenden Nachricht geht eine spätere nur mit, wenn jede Zeile in ihrem Zitat aus den geteilten
+    Nachrichten belegt ist; sonst fehlt sie auch (verändertes Zitat, Weiterleitung, Zitat aus einem anderen Gespräch). Das ist
+    strenger als in der App: lieber eine Nachricht zu wenig als Internes beim Kunden. Geprüft wird nur Zitiertes, nicht, was
+    jemand selbst in eine Mail an alle geschrieben hat.
   - *Jede Nachricht einmal:* Ihr Zitat am Ende fällt weg, wenn es ganz in älteren Nachrichten steht; sonst bleibt es.
   - *Fremder Inhalt* geht nur als maskierter Klartext mit, ohne Bilder und Anhänge.
   - *Länge:* höchstens 100.000 Zeichen und so viel, wie die App von einem Entwurf liest (Klartext rund 200.000 Bytes mit dem
     eigenen Text). Dann fehlen die ältesten, mit Hinweis im Entwurf; eine zu lange neueste ist gekürzt, ebenso mit Hinweis.
+    Füllt schon der eigene Text die Lesegrenze, kommt kein Verlauf mit (`zitatGrund`).
   - *Nur eine Nachricht im Verlauf:* ihr Zitat mit Formatierung wie seit v1.13.0 (nächster Punkt).
   - *Ausgabe:* `zitat: true/false`. `zitatHinweis` nennt, wie viele Nachrichten fehlen und warum; im Entwurf steht das nur bei
     der Länge. Kennt ein Empfänger keine Nachricht des Verlaufs, entsteht der Entwurf ohne Verlauf (`zitat: false`, `zitatGrund`),

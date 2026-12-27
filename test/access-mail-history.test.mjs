@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { call, draftCalls, google, rawOf, setup } from './helpers/google-mail-fake.mjs';
-import { BOX, CASES, ERIKA, lastId, SHOP, SPED, stored, thread } from './helpers/history-cases.mjs';
+import { BOX, CASES, DREI, ERIKA, lastId, SHOP, SPED, stored, thread, ZWEI } from './helpers/history-cases.mjs';
 import { run as runMail } from '../src/mail/cli.js';
 import { draftMail } from '../src/mail/draft.js';
 import { buildThreadQuote } from '../src/mail/history.js';
@@ -83,10 +83,67 @@ test('2: Gmails dekodierter Name mit Komma zählt als beteiligt; eine zweite Adr
 test('2: Eine Grußformel oder ein Satz, den die Kundin auch direkt bekam, löst nichts aus (kein Block fällt zu Unrecht weg)', async (t) => {
   const sig = 'Viele Grüße aus dem Lager\nNina Beispiel\nShop Beispiel GmbH, Musterweg 1, 12345 Musterstadt';
   const mails = thread({ text: 'EINS: Wo ist mein Paket?' }, { from: SHOP, to: SPED, text: `INTERN: Bitte prüfen.\n\n${sig}` }, { from: SHOP, to: ERIKA, text: `ZWEI: Kommt.\n\n${sig}` },
-    { text: `DREI: Danke!\n\nAm 24.11.2026 um 12:00 Uhr schrieb ${SHOP}:\n> ZWEI: Kommt bald.\n> ${sig.replaceAll('\n', '\n> ')}` });
+    { text: `DREI: Danke!\n\nAm 24.11.2026 um 12:00 Uhr schrieb ${SHOP}:\n> ZWEI: Kommt.\n> ${sig.split('\n').slice(1).join('\n> ')}` });
   const { body } = await draft(t, mails, OWN.text);
   for (const w of ['EINS', 'DREI']) assert.equal(count(body, w), 1, w);
   assert.doesNotMatch(body, /INTERN/);
+});
+
+// ---------- Codex S578: je Blocker ein Fall, der gegen 66464d4 rot lief ----------
+const PRICE = 'Unser Einkaufspreis liegt bei genau siebzig Euro.';
+const INTERNAL = { from: SHOP, to: SPED, text: PRICE };
+const cited = (text) => ({ from: SHOP, to: ERIKA, text: `ZWEI: Siehe unten.\n\nWeiter im Text\n${text.split('\n').map((l) => `> ${l}`).join('\n')}\n\nGruß` });
+const never = async (t, mails, words, args = ['--to', 'erika@kunde.example']) => {
+  for (const own of Object.values(OWN)) {
+    const { body } = await draft(t, mails, [...args, ...own]);
+    for (const w of words) assert.ok(!body.includes(w), `${w}\n${body}`);
+    assert.equal(count(body, 'DREI'), 1);
+  }
+};
+test('Codex B1: zwei Adressen ohne Komma machen niemanden zum Beteiligten', (t) => never(t, thread({ ...INTERNAL, to: 'Spedition <erika@kunde.example> <dispo@spedition.example>' }, { text: DREI }), ['Einkaufspreis']));
+test('Codex B2: auch ein kurzes Zitat einer internen Mail kommt nicht mit, auch ein einzelnes Wort oder nur ein Link', async (t) => {
+  for (const [full, quoted] of [['EK 37 Euro pro Kiste. Nur für interne Kalkulation.', 'EK 37 Euro pro Kiste.'], ['Geheimwort', 'Geheimwort'], ['Siehe https://intern.example/kalkulation', 'https://intern.example/kalkulation']]) {
+    await never(t, thread({ ...INTERNAL, text: full }, cited(quoted), { text: DREI }), ['EK 37', 'Geheimwort', 'intern.example']);
+  }
+});
+test('Codex B3: Text nur im HTML-Teil einer internen Mail, wortgleich weitergeleitet', (t) => never(t, thread({ ...INTERNAL, text: 'Bitte klären.', html: `<p>Bitte klären.</p><table><tr><td>${PRICE}</td></tr></table>` },
+  { from: SHOP, to: ERIKA, text: `Anbei.\n\n---------- Forwarded message ---------\nVon: ${SHOP}\nTo: ${SPED}\n\n${PRICE}` }, { text: DREI }), ['Einkaufspreis', 'dispo@']));
+test('Codex B4: Text eines verworfenen oder noch liegenden Entwurfs kommt nicht über ein Zitat herein', async (t) => {
+  await never(t, thread({ ...INTERNAL, to: ERIKA, labels: ['DRAFT', 'TRASH'] }, cited(PRICE), { text: DREI }), ['Einkaufspreis']);
+});
+test('Codex B5: fehlt der Inhalt eines Textteils in der Antwort, ist das ein Lesefehler: Exit 1, nichts geschrieben; als Verweis (attachmentId) nicht, und sein Zitat bleibt draußen', async (t) => {
+  const broken = { mimeType: 'text/plain', filename: '', headers: [], body: { size: 60 } };
+  const f = google({ mails: thread({ ...INTERNAL, body: broken }, cited(PRICE), { text: DREI }) });
+  const r = await call(runMail, ['draft', '--from', 'hello', '--reply-to', 'n3', ...OWN.text], { fetchImpl: f, env: setup(t).env });
+  assert.deepEqual([r.code, draftCalls(f).length], [1, 0]);
+  assert.match(r.err, /Verlauf: Antwort unvollständig/);
+  await never(t, thread({ ...INTERNAL, body: { ...broken, body: { size: 60, attachmentId: 'a9' } } }, cited(PRICE), { text: DREI }), ['Einkaufspreis']);
+});
+test('Codex B7: Neben sehr langem eigenem Text bleibt der Entwurf unter der Lesegrenze der App, notfalls ohne Verlauf und mit Grund', async (t) => {
+  const mails = thread({ text: 'EINS' }, { text: `DREI ${'x'.repeat(3000)}` });
+  const { r, body } = await draft(t, mails, ['--body', 'y'.repeat(199_000)]);
+  assert.ok(body.length < 200_000);
+  assert.deepEqual([r.json.zitat, /kein Platz/.test(r.json.zitatGrund)], [false, true]);
+  const near = await draft(t, mails, ['--body', 'y'.repeat(197_500)]);
+  assert.ok(near.body.length < 200_000);
+  assert.match(near.body, /Rest dieser Nachricht fehlt/);
+});
+test('1: Zitat aus einem anderen Gespräch bleibt, wenn es vor der ersten internen Mail stand; auch wenn die Kundin es später wieder zitiert', async (t) => {
+  const shopMail = `Am 20.11.2026 um 08:00 Uhr schrieb ${SHOP}:\n> BESTÄTIGUNG: Danke für Deine Bestellung 4711.`;
+  const mails = thread({ text: `EINS: Frage dazu.\n\n${shopMail}` }, INTERNAL, { from: SHOP, to: ERIKA, text: ZWEI }, { text: `${DREI}\n\n> BESTÄTIGUNG: Danke für Deine Bestellung 4711.\nDas meine ich.` });
+  const { body } = await draft(t, mails, OWN.text);
+  for (const w of ['EINS', 'ZWEI', 'DREI', 'Das meine ich']) assert.equal(count(body, w), 1, w);
+  assert.equal(count(body, 'BESTÄTIGUNG'), 2);
+});
+test('1: --replace lässt nichts anders wegfallen als das Anlegen (der alte Entwurf trägt dasselbe Zitat)', async (t) => {
+  const mails = thread({ text: 'EINS: Frage.\n\n> Zeile aus einem anderen Gespräch\nMehr dazu.' }, { from: SHOP, to: ERIKA, text: ZWEI }, { text: DREI });
+  for (const own of Object.values(OWN)) {
+    const f = google({ mails });
+    const a = await draft(t, mails, own, f);
+    const b = await draft(t, mails, [...own, '--replace', a.r.json.nachrichtId], f);
+    assert.equal(b.body, a.body);
+    assert.equal(count(b.body, 'anderen Gespräch'), 1);
+  }
 });
 
 test('2: Verlauf mit gesperrter Sicherheitsmail: Exit 1, nichts angelegt', async (t) => {

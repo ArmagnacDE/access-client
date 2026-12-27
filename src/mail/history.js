@@ -9,11 +9,12 @@ import { headerOf, PART_MAX } from '../gmail.js';
 import { addressesOf } from './existing-draft.js';
 import { buildQuote } from './quote.js';
 import { BIDI, FORWARD, HISTORY_NOTE, isOutlookHead, ORIGINAL_REPLY, OUTLOOK_FROM, OUTLOOK_NEXT, ownPart, quoteWords, REPLY_HEAD } from './support-quotes.js';
-import { dateOf, headerAddresses, mailText, senderOf } from './support-text.js';
+import { dateOf, headerAddresses, mailText, senderOf, textVersions } from './support-text.js';
 
 /** Zeichen des Verlaufs samt Köpfen, wie in der App. */
 export const HISTORY_MAX = 100_000;
-const HISTORY_MIN = 2_000;
+/** Bleibt neben dem eigenen Text weniger Platz, kommt kein Verlauf mit. */
+const HISTORY_MIN = 500;
 /** So viele Bytes liest die App von einem Entwurf; darüber gälte er als unvollständig. */
 const TEXT_BYTES = PART_MAX - 1_000;
 const HTML_BYTES = 1_400_000;
@@ -46,57 +47,87 @@ function blocksOf(messages, mailbox) {
   });
 }
 
+const PLAIN_NAME = '[^<>@"\\\\():;]*';
+const NAMED_LIST = new RegExp(`^${PLAIN_NAME}<[^<>]*>(?:\\s*,${PLAIN_NAME}<[^<>]*>)*\\s*$`);
 /**
  * Adressen einer Kopfzeile für „war beteiligt“. Gmail liefert Namen dekodiert, „Müller, Jörg <a@b>“ steht dann ohne
- * Anführungszeichen da: Steht jedes @ in spitzen Klammern, sind diese Adressen eindeutig. Sonst zählt niemand.
+ * Anführungszeichen da: Das zählt, wenn die Zeile nur aus Einträgen „Name <adresse>“ mit Komma dazwischen besteht und kein Name
+ * ein @ enthält. Alles andere Mehrdeutige zählt als niemand.
  */
 function involvedIn(value) {
   const strict = headerAddresses(value);
   if (strict) return strict;
   const v = String(value).normalize('NFKC');
-  const found = [...v.matchAll(/<([^<>]*)>/g)].map(([, a]) => headerAddresses(a));
-  return /[@<>"\\():;]|=\?/.test(v.replace(/<[^<>]*>/g, '')) || found.some((a) => a?.length !== 1) ? [] : found.flat();
+  const found = NAMED_LIST.test(v) && !v.includes('=?') ? [...v.matchAll(/<([^<>]*)>/g)].map(([, a]) => headerAddresses(a)) : [];
+  return found.every((a) => a?.length === 1) ? found.flat() : [];
 }
 
 // ---------- Fremdes, das über das Zitat in einer anderen Nachricht käme ----------
 
-const RUN = 6;
-const plainWords = (text) => text.toLowerCase().replace(BIDI, '').match(/[\p{L}\p{N}]+/gu) ?? [];
-const runsOf = (w) => (w.length <= RUN ? [w.join(' ')] : w.slice(RUN - 1).map((_, i) => w.slice(i, i + RUN).join(' ')));
-const isHead = (l) => FORWARD.test(l) || ORIGINAL_REPLY.test(l) || OUTLOOK_FROM.test(l) || OUTLOOK_NEXT.test(l) || (REPLY_HEAD.test(l) && /\d/.test(l));
-/** Wortfolgen eines Texts, nie über eine Kopfzeile („Von: …“, „Am … schrieb …:“) hinweg: Die steht vor jedem Zitat anders. */
-function runsWithin(body) {
-  const pieces = [[]];
-  for (const l of body.split('\n').map((x) => x.replace(/^[\s>]+/, ''))) if (isHead(l)) pieces.push([]); else pieces.at(-1).push(l);
-  return pieces.map((p) => plainWords(p.join('\n'))).filter((w) => w.length > 1).flatMap(runsOf);
-}
-/** Selbst Geschriebenes und Zitiertes (auch Weitergeleitetes) einer Nachricht. */
+const plainWords = (text) => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+const joined = (words) => ` ${words.join(' ')} `;
+/** Selbst geschriebene und zitierte Zeilen (mit „>“ oder ab dem ersten Kopf einer Antwort oder Weiterleitung). */
 function splitQuotedLines(body) {
-  const lines = body.split('\n');
+  const lines = body.replace(BIDI, '').split('\n');
   const from = lines.findIndex((l, i) => FORWARD.test(l) || ORIGINAL_REPLY.test(l) || isOutlookHead(lines, i) || (REPLY_HEAD.test(l) && /\d/.test(l)));
-  const quoted = lines.map((l, i) => /^\s*>/.test(l) || (from >= 0 && i >= from));
-  const pick = (want) => plainWords(lines.filter((_, i) => quoted[i] === want).join('\n'));
-  return { own: pick(false), quoted: pick(true) };
+  const isQuoted = (l, i) => /^\s*>/.test(l) || (from >= 0 && i >= from);
+  return { own: lines.filter((l, i) => !isQuoted(l, i)).join('\n'), quoted: lines.filter(isQuoted).map((l) => l.replace(/^[\s>]+/, '')) };
 }
+/** Wörter, die Mailprogramme in einen Zitatkopf schreiben, dazu Wochentage und Monate, auch gekürzt („Nov“). */
+const HEAD_WORDS = new Set('am um uhr den schrieb on at wrote pm le à a écrit el il alle ore las escribió ha scritto cet cest mez mesz gmt utc'.split(' '));
+const DATE_WORDS = ['de', 'en', 'fr', 'es', 'it'].flatMap((l) => [...Array.from({ length: 12 }, (_, i) => new Date(Date.UTC(2026, i, 1)).toLocaleString(l, { month: 'long', timeZone: 'UTC' })),
+  ...Array.from({ length: 7 }, (_, i) => new Date(Date.UTC(2026, 0, i + 1)).toLocaleString(l, { weekday: 'long', timeZone: 'UTC' }))].map((w) => w.toLowerCase()));
+const HEADERS = ['From', 'Reply-To', 'To', 'Cc'];
+const ownVersions = (m) => textVersions(m).map((t) => splitQuotedLines(clean(t)).own);
 /**
- * Blöcke ohne die, die in ihrem Zitat etwas aus einer nicht geteilten Nachricht wiederholen (sechs Wörter am Stück, kürzere
- * Nachrichten ganz), das in keiner geteilten selbst geschrieben steht. ownPart nimmt nur wörtliche Zitate heraus; ein
- * verändertes oder weitergeleitetes bliebe sonst stehen. Der ganze Block fällt weg, denn einen gekürzten hielte die App für geändert.
+ * Prüfer: Steht eine zitierte Zeile am Stück in einem der Texte (Wörter und Linkziele), oder ist sie ein Zitatkopf, der nur Beteiligte
+ * der Nachrichten blocks nennt?
  */
-function withoutLeaks(shared, hidden) {
-  if (!hidden.length) return shared;
-  const split = new Map(shared.map((b) => [b, splitQuotedLines(b.body)]));
-  const known = new Set([...split.values()].flatMap(({ own }) => runsOf(own)));
-  const knownTexts = [...split.values()].map(({ own }) => ` ${own.join(' ')} `);
-  const isShort = (r) => r.split(' ').length < RUN;
-  const secret = new Set(hidden.filter((b) => b.body !== HISTORY_NOTE.empty).flatMap((b) => runsWithin(b.body))
-    .filter((r) => !known.has(r) && !(isShort(r) && knownTexts.some((t) => t.includes(` ${r} `)))));
-  const short = [...secret].filter(isShort);
-  return shared.filter((b) => {
-    const { quoted } = split.get(b);
-    const text = ` ${quoted.join(' ')} `;
-    return !quoted.length || (!runsOf(quoted).some((r) => secret.has(r)) && !short.some((r) => text.includes(` ${r} `)));
-  });
+function lineChecker(blocks, texts) {
+  const known = texts.map((t) => { const { text, links } = quoteWords(t); return { text: joined(plainWords(text)), links }; });
+  const links = new Set(known.flatMap((k) => k.links));
+  const lines = new Set(texts.flatMap((t) => t.split('\n')).map((l) => plainWords(l).join(' '))); // schneller Weg für unveränderte Zeilen
+  const people = new Set(blocks.flatMap(({ m }) => HEADERS.flatMap((h) => plainWords(headerOf(m, h)))));
+  const seen = new Map();
+  const has = (piece) => {
+    const q = quoteWords(piece);
+    const words = plainWords(q.text);
+    return q.links.every((l) => links.has(l)) && (!words.length || lines.has(words.join(' ')) || known.some((k) => k.text.includes(joined(words))));
+  };
+  const check = (line) => {
+    if (NOTE.test(line) || has(line)) return true;
+    const label = OUTLOOK_FROM.test(line) || OUTLOOK_NEXT.test(line);
+    const rest = label ? line.slice(line.indexOf(':') + 1) : line.replace(FORWARD, '').replace(ORIGINAL_REPLY, '');
+    if (has(rest)) return true;
+    const words = plainWords(rest);
+    return (label || words.some((w) => people.has(w)))
+      && words.every((w) => /^\d{1,4}$/.test(w) || people.has(w) || HEAD_WORDS.has(w) || (w.length >= 3 && DATE_WORDS.some((d) => d.startsWith(w))));
+  };
+  return (line) => { if (!seen.has(line)) seen.set(line, check(line)); return seen.get(line); };
+}
+const NOTE = /^\[(?:Nachricht ohne Text|Rest dieser Nachricht fehlt, zu lang|Die (?:älteste Nachricht fehlt|\d{1,4} ältesten Nachrichten fehlen), Verlauf zu lang)\]$/;
+/**
+ * Nachrichten ohne die, deren Zitat etwas zeigt, das nicht jeder Empfänger kennt. ownPart nimmt nur wörtliche Zitate am Ende heraus;
+ * verändertes oder Weitergeleitetes bliebe sonst stehen. Ab der ersten nicht geteilten Nachricht muss darum jede zitierte Zeile
+ * belegt sein; eine ältere kann sie nicht zitieren. Aus Entwürfen (nie gesendet, ohne feste Zeit) darf keine Zeile dastehen. Fällt eine
+ * Nachricht weg, dann ganz: Eine gekürzte hielte die App für geändert.
+ */
+function withoutLeaks(all, visible, drafts) {
+  const unsent = drafts.flatMap((m) => ownVersions(m).map((t) => joined(plainWords(t))));
+  const isUnsent = (l) => { const w = plainWords(l); return w.length > 0 && unsent.some((t) => t.includes(joined(w))); };
+  let shared = visible;
+  if (shared.length === all.length && !unsent.length) return shared;
+  for (;;) {
+    const first = all.findIndex((b) => !shared.includes(b));
+    const older = first < 0 ? all : all.slice(0, first);
+    const texts = shared.flatMap(({ m }) => [headerOf(m, 'Subject'), ...ownVersions(m)]);
+    const written = lineChecker(shared, texts);
+    // Was ältere Nachrichten zitieren (etwa eine Bestellbestätigung), kennen die Empfänger auch
+    const known = lineChecker(shared, [...texts, ...older.map((b) => b.body)]);
+    const next = shared.filter((b) => splitQuotedLines(b.body).quoted.every((l) => (isUnsent(l) ? written(l) : older.includes(b) || known(l))));
+    if (next.length === shared.length) return shared;
+    shared = next;
+  }
 }
 
 // ---------- Zitat bauen ----------
@@ -111,7 +142,7 @@ function render(shared, max) {
     let { body } = shared[i];
     if (head.length + body.length > room) {
       if (blocks.length) break;
-      body = `${body.slice(0, room - head.length).replace(/[\ud800-\udbff]$/, '').trimEnd()}\n${HISTORY_NOTE.rest}`;
+      body = `${body.slice(0, Math.max(0, room - head.length)).replace(/[\ud800-\udbff]$/, '').trimEnd()}\n${HISTORY_NOTE.rest}`;
       shortened = true;
     }
     room -= head.length + body.length;
@@ -134,40 +165,33 @@ const count = (n, one, many) => (n === 1 ? `1 ${one}` : `${n} ${many}`);
  * Mit geht nur, woran jeder Empfänger des Entwurfs beteiligt war (From, Reply-To, To, Cc; nie Bcc); Entwürfe und Papierkorb nie.
  * @param {object[]} thread  Nachrichten in der Reihenfolge von Gmail
  * @param {{ mailbox: string, recipients: string[], own?: { text?: string, html?: string } }} o  recipients: An und Cc des Entwurfs
- * @returns {{ quote: { text: string, html: string }|null, note: string|null }}  note: was fehlt, für die Ausgabe
+ * @returns {{ quote: { text: string, html: string }|null, note: string|null }}  note: was oder warum etwas fehlt, für die Ausgabe
  */
 export function buildThreadQuote(thread, { mailbox, recipients, own = {} }) {
-  const messages = thread.filter((m) => !(m.labelIds ?? []).includes('DRAFT'));
+  const isDraft = (m) => (m.labelIds ?? []).includes('DRAFT');
+  const messages = thread.filter((m) => !isDraft(m));
   const to = addressesOf(recipients).split(', ').filter(Boolean);
   const isShared = (m) => {
-    const known = ['From', 'Reply-To', 'To', 'Cc'].flatMap((h) => involvedIn(headerOf(m, h)));
+    const known = HEADERS.flatMap((h) => involvedIn(headerOf(m, h)));
     return !(m.labelIds ?? []).includes('TRASH') && to.length > 0 && to.every((a) => known.includes(a));
   };
-  const visible = messages.filter(isShared);
-  const none = { quote: null, note: 'Kein Verlauf im Entwurf: An jeder früheren Nachricht war mindestens ein Empfänger nicht beteiligt' };
-  if (!visible.length) return none;
-  if (messages.length === 1) return { quote: buildQuote(messages[0]), note: null };
-
   const blocks = blocksOf(messages, mailbox);
-  const hidden = blocks.filter(({ m }) => !visible.includes(m));
-  // Fällt ein Block weg, zählt auch er als nicht geteilt: Ein anderer könnte ihn zitieren
-  let shared = blocks.filter(({ m }) => visible.includes(m));
-  for (let rest = withoutLeaks(shared, hidden); rest.length < shared.length; rest = withoutLeaks(shared, hidden)) {
-    hidden.push(...shared.filter((b) => !rest.includes(b)));
-    shared = rest;
-  }
-  if (!shared.length) return none;
+  const shared = withoutLeaks(blocks, blocks.filter(({ m }) => isShared(m)), thread.filter(isDraft));
+  if (!shared.length) return { quote: null, note: 'Kein Verlauf im Entwurf: An jeder früheren Nachricht war mindestens ein Empfänger nicht beteiligt oder sie zitiert eine solche' };
+  if (messages.length === 1) return { quote: buildQuote(messages[0]), note: null };
 
   const html = typeof own.html === 'string';
   const room = (html ? HTML_BYTES : TEXT_BYTES) - Buffer.byteLength(String((html ? own.html : own.text) ?? ''));
   let max = HISTORY_MAX;
   let r = render(shared, max);
-  while (max > HISTORY_MIN && Buffer.byteLength(html ? r.html : r.text) > room) {
-    max = Math.max(HISTORY_MIN, Math.floor(max * 0.8));
+  while (Buffer.byteLength(html ? r.html : r.text) > room) {
+    max = Math.floor(max * 0.8);
+    if (max < HISTORY_MIN) return { quote: null, note: 'Kein Verlauf im Entwurf: Der eigene Text ist zu lang, daneben ist kein Platz' };
     r = render(shared, max);
   }
+  const missing = messages.length - shared.length;
   const notes = [
-    hidden.length && `${count(hidden.length, 'Nachricht fehlt', 'Nachrichten fehlen')}: Papierkorb, ein Empfänger war nicht beteiligt oder sie zitiert eine solche Nachricht`,
+    missing && `${count(missing, 'Nachricht fehlt', 'Nachrichten fehlen')}: Papierkorb, ein Empfänger war nicht beteiligt oder sie zitiert eine solche Nachricht`,
     r.cut && `${count(r.cut, 'älteste Nachricht fehlt', 'älteste Nachrichten fehlen')}: Verlauf zu lang`,
     r.shortened && 'Die neueste Nachricht ist gekürzt: zu lang',
   ].filter(Boolean);

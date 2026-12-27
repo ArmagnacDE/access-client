@@ -221,8 +221,8 @@ async function replaceDraft({ readToken, mailbox, threadId, alt, raw, backupDir,
  *   text?: string, html?: string, replyTo?: string|null, quote?: boolean, attachments?: Array<{ filename, mime, bytes: Buffer }>,
  *   replace?: string|null, backupDir?: string, probeDelaysMs?: number[], draftLinks?: Object<string, string>, fetchImpl?: typeof fetch }} o
  *   quote (Standard true): bei replyTo unten den bisherigen Verlauf anhängen (history.js), frisch gelesen
- *   zitat in der Antwort: true, wenn der Verlauf im Entwurf steht. false mit zitatGrund, wenn nur sein Bau scheitert oder kein
- *   Empfänger alle Nachrichten kennt; zitatHinweis sagt, was im Verlauf fehlt.
+ *   zitat in der Antwort: true, wenn der Verlauf im Entwurf steht. false mit zitatGrund, wenn nur sein Bau scheitert, keine
+ *   Nachricht allen Empfängern bekannt ist oder daneben kein Platz ist; zitatHinweis sagt, was im Verlauf fehlt.
  *   draftLinks (ab v1.16.0): je Postfach (klein geschrieben) der Anfang des Links auf einen Entwurf, siehe draft-link.js;
  *   ohne Eintrag zeigt `link` wie bisher auf die Entwürfe in Gmail.
  *   quoteBuilder nur für Tests (Standard buildThreadQuote).

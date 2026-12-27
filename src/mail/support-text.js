@@ -25,16 +25,31 @@ function textParts(p, depth = 0) {
   return text.trim() ? [{ plain: type === 'text/plain', text }] : [];
 }
 
-// Nur für den Vergleich zweier Fassungen. Die App nimmt die ganze HTML-Tabelle; hier reichen Latin-1 und die üblichen Satzzeichen.
-const LATIN1 = ('nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr deg plusmn sup2 sup3 acute micro para middot cedil sup1 ordm raquo frac14 frac12 frac34 iquest '
-  + 'Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil Egrave Eacute Ecirc Euml Igrave Iacute Icirc Iuml ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc Uuml Yacute THORN szlig '
-  + 'agrave aacute acirc atilde auml aring aelig ccedil egrave eacute ecirc euml igrave iacute icirc iuml eth ntilde ograve oacute ocirc otilde ouml divide oslash ugrave uacute ucirc uuml yacute thorn yuml').split(' ');
-const NAMED = new Map([...LATIN1.map((n, i) => [n, String.fromCharCode(160 + i)]), ['amp', '&'], ['lt', '<'], ['gt', '>'], ['quot', '"'], ['apos', "'"], ['euro', '€'], ['ndash', '–'], ['mdash', '—'],
-  ['hellip', '…'], ['bull', '•'], ['lsquo', '‘'], ['rsquo', '’'], ['sbquo', '‚'], ['ldquo', '“'], ['rdquo', '”'], ['bdquo', '„'], ['oelig', 'œ'], ['OElig', 'Œ'], ['trade', '™'], ['zwnj', '\u200c']]);
-const decodeEntities = (s) => s.replace(/&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|([a-z][a-z0-9]{1,9}));/gi, (all, hex, dec, name) => {
-  if (name) return NAMED.get(name) ?? all;
+// Nur für den Wortvergleich zweier Fassungen (die App nimmt die ganze HTML-Tabelle): Es zählen Buchstaben und Ziffern, darum stehen
+// hier nur solche Zeichen; jeder andere Name („&rarr;“) ist ein Zeichen ohne Wort.
+const LETTERS = new Map((
+  'aacute:á agrave:à acirc:â auml:ä atilde:ã aogon:ą abreve:ă aring:å amacr:ā cacute:ć ccirc:ĉ ccedil:ç ccaron:č cdot:ċ dcaron:ď '
+  + 'dstrok:đ eacute:é egrave:è ecirc:ê euml:ë eogon:ę ecaron:ě edot:ė emacr:ē eth:ð gacute:ǵ gcirc:ĝ gbreve:ğ gdot:ġ hcirc:ĥ '
+  + 'hstrok:ħ hslash:ℏ iacute:í igrave:ì icirc:î iuml:ï itilde:ĩ iogon:į imacr:ī inodot:ı jcirc:ĵ kcedil:ķ lacute:ĺ lcedil:ļ '
+  + 'lcaron:ľ lstrok:ł lmidot:ŀ nacute:ń ntilde:ñ ncedil:ņ ncaron:ň oacute:ó ograve:ò ocirc:ô ouml:ö otilde:õ omacr:ō oslash:ø '
+  + 'odblac:ő racute:ŕ rcedil:ŗ rcaron:ř sacute:ś scirc:ŝ scedil:ş scaron:š tcedil:ţ tcaron:ť tstrok:ŧ uacute:ú ugrave:ù ucirc:û '
+  + 'uuml:ü utilde:ũ uogon:ų ubreve:ŭ uring:ů umacr:ū udblac:ű wcirc:ŵ yacute:ý ycirc:ŷ yuml:ÿ zacute:ź zcaron:ž zdot:ż Aacute:Á '
+  + 'Agrave:À Acirc:Â Auml:Ä Atilde:Ã Aogon:Ą Abreve:Ă Aring:Å Amacr:Ā Cacute:Ć Ccirc:Ĉ Ccedil:Ç Ccaron:Č Cdot:Ċ Dcaron:Ď Dstrok:Đ '
+  + 'Eacute:É Egrave:È Ecirc:Ê Euml:Ë Eogon:Ę Ecaron:Ě Edot:Ė Emacr:Ē Gcirc:Ĝ Gcedil:Ģ Gbreve:Ğ Gdot:Ġ Hcirc:Ĥ Hstrok:Ħ Iacute:Í '
+  + 'Igrave:Ì Icirc:Î Iuml:Ï Itilde:Ĩ Iogon:Į Idot:İ Imacr:Ī Jcirc:Ĵ Kcedil:Ķ Lacute:Ĺ Lcedil:Ļ Lcaron:Ľ Lstrok:Ł Lmidot:Ŀ '
+  + 'Nacute:Ń Ntilde:Ñ Ncedil:Ņ Ncaron:Ň Oacute:Ó Ograve:Ò Ocirc:Ô Ouml:Ö Otilde:Õ Omacr:Ō Oslash:Ø Odblac:Ő Racute:Ŕ Rcedil:Ŗ '
+  + 'Rcaron:Ř Sacute:Ś Scirc:Ŝ Scedil:Ş Scaron:Š Tcedil:Ţ Tcaron:Ť Tstrok:Ŧ Uacute:Ú Ugrave:Ù Ucirc:Û Uuml:Ü Utilde:Ũ Uogon:Ų '
+  + 'Ubreve:Ŭ Uring:Ů Umacr:Ū Udblac:Ű Wcirc:Ŵ Yacute:Ý Ycirc:Ŷ Yuml:Ÿ Zacute:Ź Zcaron:Ž Zdot:Ż alpha:α beta:β gamma:γ delta:δ '
+  + 'epsilon:ε epsi:ε zeta:ζ eta:η theta:θ iota:ι kappa:κ lambda:λ mu:μ nu:ν xi:ξ omicron:ο pi:π rho:ρ sigma:σ sigmaf:ς tau:τ '
+  + 'upsilon:υ upsi:υ phi:φ chi:χ psi:ψ omega:ω Alpha:Α Beta:Β Gamma:Γ Delta:Δ Epsilon:Ε Zeta:Ζ Eta:Η Theta:Θ Iota:Ι Kappa:Κ '
+  + 'Lambda:Λ Mu:Μ Nu:Ν Xi:Ξ Omicron:Ο Pi:Π Rho:Ρ Sigma:Σ Tau:Τ Upsilon:Υ Upsi:ϒ Phi:Φ Chi:Χ Psi:Ψ Omega:Ω ordf:ª ordm:º szlig:ß '
+  + 'ETH:Ð thorn:þ THORN:Þ fnof:ƒ kgreen:ĸ OElig:Œ oelig:œ AElig:Æ aelig:æ IJlig:Ĳ ijlig:ĳ imath:ı sup1:¹ sup2:² sup3:³ frac12:½ '
+  + 'frac14:¼ frac34:¾ micro:µ eng:ŋ ENG:Ŋ'
+).split(' ').map((x) => x.split(':')));
+const decodeEntities = (s) => s.replace(/&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|([a-z][a-z0-9]{1,30}));/gi, (_, hex, dec, name) => {
+  if (name) return LETTERS.get(name) ?? ' ';
   const c = hex ? parseInt(hex, 16) : Number(dec);
-  return c > 0 && c < 0x110000 ? String.fromCodePoint(c) : all;
+  return c > 0 && c < 0x110000 ? String.fromCodePoint(c) : ' ';
 });
 const wordsOf = (s) => (s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).join(' ');
 const withoutLinks = (s) => s.replace(/\[cid:[^\]\s]*\]|<?(?:https?:\/\/|mailto:)[^\s<>]+>?/gi, ' ');
@@ -50,6 +65,12 @@ export function mailText(m) {
   if (!parts.length) return messageText(m).text;
   if (parts.length === 1) return parts[0].text;
   return parts.map((x, i) => (i ? x.text.replace(/^\s*\n/, '') : x.text).trimEnd()).join('\n\n').slice(0, PART_MAX);
+}
+
+/** Jede Textfassung der Mail einzeln (auch die, die mailText nicht nimmt); aus HTML ohne Zitat. */
+export function textVersions(m) {
+  const leaves = (p, depth = 0) => (!p || depth > DEPTH_MAX || p.filename || isAttachment(p) ? [] : Array.isArray(p.parts) ? p.parts.flatMap((c) => leaves(c, depth + 1)) : [p]);
+  return [mailText(m), ...leaves(m?.payload).filter((p) => /^text\/(plain|html)$/.test(typeOf(p))).map((p) => messageText({ payload: p }).text)];
 }
 
 // ---------- Adressen (mailbox.mjs) ----------

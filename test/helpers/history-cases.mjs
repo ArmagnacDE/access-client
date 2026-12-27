@@ -25,8 +25,8 @@ const HEAD_1 = 'Am Di., 24. Nov. 2026 um 10:00 Uhr schrieb Erika Beispiel <erika
 const HEAD_2 = `Am Di., 24. Nov. 2026 um 11:00 Uhr schrieb Shop Beispiel <${BOX}>:`;
 const q = (s, mark = '> ') => s.split('\n').map((l) => `${mark}${l}`).join('\n');
 const EINS = 'EINS: Wann kommt mein Paket mit den drei Flaschen?\n\nGruß Erika';
-const ZWEI = 'ZWEI: Es ist seit heute früh unterwegs zu Dir.\n\nViele Grüße\nNina';
-const DREI = 'DREI: Danke, und die  Rechnung?\n\n„Gruß“ & <Erika> 🙂';
+export const ZWEI = 'ZWEI: Es ist seit heute früh unterwegs zu Dir.\n\nViele Grüße\nNina';
+export const DREI = 'DREI: Danke, und die  Rechnung?\n\n„Gruß“ & <Erika> 🙂';
 const FORM = (text) => `Du hast eine neue Nachricht über das Kontaktformular deines Onlineshops erhalten.\n\nLändercode:\nDE\n\nName:\nErika Beispiel\n\nE-Mail:\nerika@kunde.example\n\nText:\n${text}`;
 const form = (text) => ({ from: 'Shop Beispiel (Shopify) <mailer@shopify.com>', replyTo: 'erika@kunde.example', text: FORM(text) });
 const TO_SPED = { from: SHOP, to: SPED };
@@ -57,6 +57,10 @@ export const CASES = {
     { body: { mimeType: 'multipart/mixed', filename: '', parts: [part('text/plain', 'EINS: vor dem Foto'), PHOTO, part('text/plain', '\nVIER: nach dem Foto')] } },
     { body: { mimeType: 'multipart/mixed', filename: '', parts: [part('text/plain', 'ZWEI: Grüße aus Köln'), part('text/html', '<p>ZWEI: Gr&uuml;&szlig;e aus K&ouml;ln</p>')] } },
   ], has: ['EINS', 'VIER', 'ZWEI'] },
+  'doppelte Fassung mit seltenen Zeichen (Codex B6)': { mails: [
+    { body: { mimeType: 'multipart/mixed', filename: '', parts: [part('text/plain', 'EINS: Preis → 75 € für Šibenik, α und œuf'), part('text/html', '<p>EINS: Preis &rarr; 75 &euro; f&uuml;r &Scaron;ibenik, &alpha; und &oelig;uf</p>')] } },
+    { from: SHOP, to: ERIKA, text: ZWEI },
+  ], args: ['--to', 'erika@kunde.example'], has: ['EINS', 'ZWEI'] },
   'Namen, Zeichen und Nachrichten ohne Text oder Datum': { mails: [
     { from: '"Beispiel: Erika; (Privat)" <erika@kunde.example>', text: 'EINS: <b>nicht fett</b>  zwei  Leerzeichen‮\n\n\n> alt zitiert\nweiter' },
     { from: 'Erika Eins Zwei Drei Vier Fünf Sechs Sieben <erika@kunde.example>', text: '' },

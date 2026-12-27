@@ -325,7 +325,7 @@ export async function createDraft(to, subject, htmlBody, cc, { token, fetchImpl 
 
 /** „API <status>“; bei 502 des Mail-Entwurfsdienstes dazu, womit Gmail ihm geantwortet hat (S569). Nur die Zahl, kein fremder Text. */
 const apiReason = (token, status, json) => {
-  const g = isServiceToken(token) ? json?.error?.mailService?.gmailStatus : null;
+  const g = status === 502 && isServiceToken(token) ? json?.error?.mailService?.gmailStatus : null;
   return `API ${status}${Number.isInteger(g) ? ` (Gmail antwortete dem Mail-Entwurfsdienst mit ${g})` : ''}`;
 };
 /** Warum gmailPost geworfen hat, für „Entwurf evtl. …“: Antwort ohne Aussage (3xx, 421) oder Netzfehler. */

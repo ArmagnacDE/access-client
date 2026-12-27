@@ -580,7 +580,8 @@ Einstellungen, watch, Batch und Upload gibt es dort nicht, auch nicht auf wörtl
 - **Gmail antwortet dem Dienst mit 3xx oder 421 (S569):** Der Dienst antwortet mit 502 und nennt den Status in der Meldung und in
   `error.mailService.gmailStatus`, nie Gmails Text, Zieladresse, Token oder Mailinhalt. Beim Schreiben ist der Ausgang unklar:
   `access-mail` meldet „API 502 (Gmail antwortete dem Mail-Entwurfsdienst mit 307); Entwurf evtl. angelegt …, NICHT
-  wiederholen“, Exit 1. Weiterleitungen beim Lesen folgt `fetch` selbst; 502 kommt dort nur, wenn es keine Antwort dahinter gibt.
+  wiederholen“, Exit 1. Beim Lesen folgt `fetch` einer Weiterleitung und
+  wiederholt bei 421 selbst (dort harmlos): 502 kommt nur, wenn auch die letzte Antwort 3xx oder 421 ist.
 - **Node-Version:** Die Unit startet `/usr/bin/node`, das Paket `nodejs` von Ubuntu 26.04 (Stand 27.12.2026: 22.22.1), nicht das
   Node 24 der Agenten. Der CI-Job `service-node` nimmt dasselbe Paket. Vor einem Wechsel auf eine andere Node-Version oder
   Ubuntu-Ausgabe zuerst `.github/workflows/test.yml` anpassen und grün sehen.

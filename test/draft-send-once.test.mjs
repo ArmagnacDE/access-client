@@ -308,6 +308,15 @@ for (const code of [307, 308, 421]) {
       assert.equal(r.out, '');
       assert.deepEqual(s.wege(), ['POST drafts']);
     });
+    await t.test('ersetzen mit --replace: Sicherung bleibt', async (t2) => {
+      const s = await lokalesGoogle(t2, mitEcho(code));
+      const { env } = await dienst(t2);
+      const r = await call(runMail, ['draft', '--from', 'hello', '--reply-to', 'm1', '--replace', 'alt1', '--body', 'Neu'], { env });
+      assert.deepEqual(s.wege(), ['PUT drafts/r-1'], r.err);
+      assert.equal(r.code, 1, r.err);
+      assert.match(r.err, new RegExp(`${grund}ersetzt.*NICHT wiederholen`));
+      assert.ok(r.json.ersetzt.sicherung);
+    });
     await t.test('ersetzen', async (t2) => {
       const s = await lokalesGoogle(t2, mitEcho(code));
       await dienst(t2);
@@ -323,3 +332,12 @@ for (const code of [307, 308, 421]) {
     });
   });
 }
+
+test('S569 (Codex H1): Fehler beim Token-Abruf gilt nie als Antwort von Gmail, auch wenn er einen Status trägt', async (t) => {
+  const s = await lokalesGoogle(t);
+  const d = await dienst(t, { getToken: async () => { throw Object.assign(new Error('x'), { status: 421, gmailStatus: 421 }); } });
+  const r = await d.roh('POST', 'drafts', { message: { raw: 'eA' } });
+  assert.equal(r.status, 500);
+  assert.deepEqual(JSON.parse(r.text).error.mailService, {});
+  assert.deepEqual(s.wege(), []);
+});

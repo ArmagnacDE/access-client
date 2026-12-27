@@ -176,7 +176,7 @@ const fehlerRumpf = (status, message, e = null) => ({
       ...(e instanceof GmailBlockedError || e?.blocked === true ? { blocked: true } : {}),
       ...(typeof e?.code === 'string' && /^GMAIL_[A-Z_]+$/.test(e.code) ? { code: e.code } : {}),
       ...(e?.scope === true ? { scope: true } : {}),
-      ...(e?.gmailStatus ? { gmailStatus: e.gmailStatus } : {}),
+      ...(e instanceof Absage && e.gmailStatus ? { gmailStatus: e.gmailStatus } : {}),
     },
   },
 });

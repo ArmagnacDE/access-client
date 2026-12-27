@@ -231,6 +231,8 @@ access-read sheets [--as <konto>] tabs <sheet> | get <sheet> <bereich> [--unform
 `drive quota` zeigt Limit, Belegung und freien Platz, je lesbar (Einheiten zu 1024) und in Bytes. Bei gemeinsamem Speicher
 einer Organisation gelten `limit` und `belegt` laut Google für die ganze Organisation (Drive API, `about.storageQuota`);
 ob geteilte Ablagen mitzählen, sagt die Beschreibung nicht. Ohne Limit sind `limit` und `frei` `null`.
+`frei` ist also nicht der Platz des einzelnen Kontos. `belegtInDrive` und `papierkorb` sind Googles Werte `usageInDrive`
+und `usageInDriveTrash`.
 
 **Was der Befehl erzwingt**
 
@@ -616,6 +618,7 @@ Einstellungen, watch, Batch und Upload gibt es dort nicht, auch nicht auf wörtl
   `CODE_MAIL_SENDERS` exportiert das Paket nicht mehr (die Hülle des Aufrufers tut es); neu `SEND_BLOCKED_DEFAULT`,
   `gmailGuardConfig()`.
 - `gmail`: `readPortalCodeMails` verlangt `codeMailSenders` als Pflichtparameter.
+- neu (v1.20.0) `access-read drive quota`: Limit, Belegung und freier Platz bei Google, nur lesend (H480 a)
 - neu (v1.19.0) Löschen: 421 heißt immer „evtl. gelöscht“, auch mit Fehler-JSON; Mail-Entwurfsdienst: Verbindungsabbruch zu
   Gmail als 502, Zeitgrenze als 504 statt „interner Fehler“ (S573)
 - neu (v1.19.0) Mail-Entwurfsdienst: 3xx und 421 von Gmail als 502 mit dem Status statt „interner Fehler“, beim Löschen statt

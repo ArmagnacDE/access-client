@@ -29,8 +29,8 @@ export const DA = 'nicht gelöscht';
 export const UNKLAR = 'unklar';
 
 // <Entwurfs-ID>@<Nachrichten-ID>.<12 Hex>: Der Fingerabdruck gehört dazu, weil das API-Schema nicht zusichert, dass die
-// Nachrichten-ID bei jeder Änderung wechselt.
-const STAND_RE = /^([A-Za-z0-9_-]{1,200})@([A-Za-z0-9_-]{1,64})\.([0-9a-f]{12})$/;
+// Nachrichten-ID bei jeder Änderung wechselt. Entwurfs-ID wie DRAFT_ID_RE in gmail.js.
+const STAND_RE = /^([A-Za-z0-9_-]{1,200}|s:[0-9]{1,198})@([A-Za-z0-9_-]{1,64})\.([0-9a-f]{12})$/;
 const fingerprint = (raw) => createHash('sha256').update(Buffer.from(raw, 'base64url')).digest('hex').slice(0, 12);
 
 /**

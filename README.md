@@ -102,7 +102,7 @@ export * from 'access-client/gmail';
   (`[{ draftId, messageId, threadId }]`) in derselben Liste, löscht sie nichts und nennt ihn in `fehlend` am Fehler. Das
   Löschen ist genau eine Anfrage über `node:https`, nicht über `fetchImpl`: `fetch` folgt einer 307 und wiederholt bei 421
   von selbst. Tests ersetzen es mit `deleteImpl`, sonst ginge es ins echte Netz. Sicher nichts gelöscht: Fehler mit
-  `nichtsGeschrieben: true` (vor dem Aufruf oder Absage 4xx als Fehler-JSON der Gmail-API); jede andere Antwort außer 2xx und
+  `nichtsGeschrieben: true` (vor dem Aufruf oder Absage 4xx außer 421 als Fehler-JSON der Gmail-API); jede andere Antwort außer 2xx und
   jeder Abbruch: „evtl. gelöscht“. Nur lesend dazu: `checkedDraftId` (Entwurfs-ID zur Nachrichten-ID, mit Profil-Prüfung),
   `draftExists` (gibt es den Entwurf noch? „Nein“ nur bei Gmails eigenem 404 `notFound`, am Fehler `GmailReadError.notFound`)
   und `draftUnchanged` (steht er nachweislich unverändert da?). Kein neuer Scope: `gmail.compose`.
@@ -442,7 +442,7 @@ access-mail draft --from <postfach> --reply-to <mail-id> (--body … | --body-fi
   - **Restlücke:** Zwischen dieser letzten Prüfung und dem Löschen liegt ein kurzer Moment. Wer den Entwurf genau dann in
     Gmail ändert, verliert die Änderung, sie steht auch nicht in der Sicherung. `drafts.delete` kennt keine Vorbedingung.
     Die Sperre je Verlauf schützt nur vor weiteren `access-mail`-Aufrufen auf demselben Rechner.
-  - **Unklarer Ausgang** (5xx, Abbruch, Weiterleitung, 421, Antwort nicht von Gmail): kein zweites Löschen, nur nachlesen.
+  - **Unklarer Ausgang** (5xx, Abbruch, Weiterleitung, 421 auch mit Fehler-JSON, Antwort nicht von Gmail): kein zweites Löschen, nur nachlesen.
     Meldet Gmail selbst, dass es den Entwurf nicht gibt (JSON 404 `notFound`), gilt er als gelöscht und es geht weiter; steht
     er noch da oder ist das nicht lesbar (auch eine 404-Seite in HTML), ist er `unklar` und der Lauf endet.
   - Danach Gegenprobe je Verlauf: gelöschte weg, alle übrigen Nachrichten noch da. Eine neue Mail ist kein Fehler.
@@ -582,6 +582,14 @@ Einstellungen, watch, Batch und Upload gibt es dort nicht, auch nicht auf wörtl
   `access-mail` meldet „API 502 (Gmail antwortete dem Mail-Entwurfsdienst mit 307); Entwurf evtl. angelegt …, NICHT
   wiederholen“, Exit 1. Beim Lesen folgt `fetch` einer Weiterleitung und
   wiederholt bei 421 selbst (dort harmlos): 502 kommt nur, wenn auch die letzte Antwort 3xx oder 421 ist.
+- **Dienst bekommt keine ganze Antwort von Gmail (S573):** Bricht die Verbindung ab, antwortet er mit 502 („Verbindung zu Gmail
+  abgebrochen“), nach der Zeitgrenze mit 504 („Gmail antwortet nicht rechtzeitig“), beim Schreiben mit „Entwurf evtl. angelegt
+  (ersetzt, gelöscht), nicht wiederholen“, beim Lesen mit „nichts gelesen“; feste Texte, der Grund im Einzelnen fehlt.
+  War die Schreibanfrage schon abgesendet, meldet `access-mail` „API 502“ bzw. „API 504; Entwurf evtl. …, NICHT wiederholen“ mit
+  Exit 1 (`draft-delete` liest nach der unklaren Antwort nach: Exit 0, wenn der Entwurf nachweislich weg ist). Scheitert nur das Lesen davor, ist nichts
+  geschrieben und es gelten die normalen Exit-Codes, bei `draft-delete` Exit 4, solange keiner gelöscht ist. Beim Schreiben haben Client und Dienst dieselbe
+  Zeitgrenze (30 s) und der Client zählt früher los: Meist bricht er zuerst ab („Verbindung abgebrochen …, NICHT wiederholen“, gleiche
+  Exit-Codes), dann steht 504 nur im Protokoll. Ein Fehler beim Token-Abruf bleibt 500 „interner Fehler“.
 - **Node-Version:** Die Unit startet `/usr/bin/node`, das Paket `nodejs` von Ubuntu 26.04 (Stand 27.12.2026: 22.22.1), nicht das
   Node 24 der Agenten. Der CI-Job `service-node` nimmt dasselbe Paket. Vor einem Wechsel auf eine andere Node-Version oder
   Ubuntu-Ausgabe zuerst `.github/workflows/test.yml` anpassen und grün sehen.
@@ -603,6 +611,8 @@ Einstellungen, watch, Batch und Upload gibt es dort nicht, auch nicht auf wörtl
   `CODE_MAIL_SENDERS` exportiert das Paket nicht mehr (die Hülle des Aufrufers tut es); neu `SEND_BLOCKED_DEFAULT`,
   `gmailGuardConfig()`.
 - `gmail`: `readPortalCodeMails` verlangt `codeMailSenders` als Pflichtparameter.
+- neu (nach v1.18.0) Löschen: 421 heißt immer „evtl. gelöscht“, auch mit Fehler-JSON; Mail-Entwurfsdienst: Verbindungsabbruch zu
+  Gmail als 502, Zeitgrenze als 504 statt „interner Fehler“ (S573)
 - neu (nach v1.18.0) Mail-Entwurfsdienst: 3xx und 421 von Gmail als 502 mit dem Status statt „interner Fehler“, beim Löschen statt
   der rohen Antwort; `access-mail` nennt den Status (S569)
 - neu (v1.18.0) `access-mail draft`: nach dem Absenden immer Exit 1 mit „NICHT wiederholen“, Exit 2 und 3 nur davor (S361);

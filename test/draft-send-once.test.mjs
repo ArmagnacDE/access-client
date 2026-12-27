@@ -3,6 +3,7 @@
 // Ohne Netz, alle Daten erfunden.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
 import path from 'node:path';
@@ -339,5 +340,146 @@ test('S569 (Codex H1): Fehler beim Token-Abruf gilt nie als Antwort von Gmail, a
   const r = await d.roh('POST', 'drafts', { message: { raw: 'eA' } });
   assert.equal(r.status, 500);
   assert.deepEqual(JSON.parse(r.text).error.mailService, {});
+  assert.deepEqual(s.wege(), []);
+});
+
+// S573: Unklar bleibt unklar. 421 beim Löschen ohne Dienst nie „nichts gelöscht“; der Dienst nennt Abbruch (502) und Zeitgrenze (504)
+// zu Gmail beim Namen statt „500 interner Fehler“.
+const loeschen = async (x = {}) => deleteCheckedDraft({ token: await token(), expectedMailbox: BOX, draftId: 'r-1', messageId: 'alt1', threadId: 't-1', previousRaw: ALT, ...x });
+/** Zeitgrenzen beim Schreiben (30 s) verkürzen; `ab`: erst ab dem wievielten Aufruf (über den Dienst ist der erste der Client). */
+function kurzeZeitgrenze(t, ab = 1) {
+  const echt = AbortSignal.timeout.bind(AbortSignal);
+  let n = 0;
+  t.mock.method(AbortSignal, 'timeout', (ms) => echt(ms === 30_000 && ++n >= ab ? 300 : ms));
+}
+const ABBRUCH = {
+  'Verbindung weg': [(req, res) => { res.destroy(); return true; }, 502, 'Verbindung zu Gmail abgebrochen'],
+  'Antwort bricht ab': [(req, res) => { res.writeHead(200, { 'Content-Length': 100 }); res.write('{'); setImmediate(() => res.destroy()); return true; }, 502, 'Verbindung zu Gmail abgebrochen'],
+  Zeitgrenze: [() => true, 504, 'Gmail antwortet nicht rechtzeitig'],
+  'Zeitgrenze mitten in der Antwort': [(req, res) => { res.writeHead(200, { 'Content-Length': 100 }); res.write('{'); return true; }, 504, 'Gmail antwortet nicht rechtzeitig'],
+};
+
+test('S573: deleteCheckedDraft ohne Dienst, 421 mit Fehler-JSON in Gmails Form: evtl. gelöscht, eine Anfrage', async (t) => {
+  const s = await lokalesGoogle(t, mitEcho(421));
+  await assert.rejects(loeschen(), (e) => /API 421; Entwurf evtl\. gelöscht.*NICHT wiederholen/.test(e.message) && !/nichts gelöscht/.test(e.message) && !('nichtsGeschrieben' in e));
+  assert.deepEqual(s.wege(), ['DELETE drafts/r-1']);
+});
+
+test('S573: deleteCheckedDraft, 403 mit Fehler-JSON bleibt sicher „nichts gelöscht“', async (t) => {
+  await lokalesGoogle(t, mitEcho(403));
+  await assert.rejects(loeschen(), (e) => /nichts gelöscht$/.test(e.message) && e.nichtsGeschrieben === true);
+});
+
+test('S573 (Codex B3): Zeitgrenze beim Löschen ohne Dienst: Meldung wie bisher, Ausgang unklar', async (t) => {
+  const s = await lokalesGoogle(t, () => true);
+  kurzeZeitgrenze(t);
+  await assert.rejects(loeschen(), /Verbindung abgebrochen \(ABORT_ERR\); Entwurf evtl\. gelöscht.*NICHT wiederholen/);
+  assert.deepEqual(s.wege(), ['DELETE drafts/r-1']);
+});
+
+for (const [name, [tu, code, grund]] of Object.entries(ABBRUCH)) {
+  test(`S573: Dienst, ${name}: ${code} mit festem Text, genau eine Anfrage`, async (t) => {
+    const raw = b64('Subject: Vertraulich\r\n\r\nGeheimer Text');
+    for (const [method, weg, body, folge] of [
+      ['POST', 'drafts', { message: { raw } }, 'angelegt'],
+      ['PUT', 'drafts/r-1', { id: 'r-1', message: { raw } }, 'ersetzt'],
+      ['DELETE', 'drafts/r-1', null, 'gelöscht'],
+    ]) {
+      await t.test(method, async (t2) => {
+        const s = await lokalesGoogle(t2, tu);
+        kurzeZeitgrenze(t2);
+        const d = await dienst(t2);
+        const r = await d.roh(method, weg, body);
+        assert.equal(r.status, code, r.text);
+        assert.deepEqual(JSON.parse(r.text), { error: { code, message: `Mail-Entwurfsdienst: ${grund}; Entwurf evtl. ${folge}, nicht wiederholen`, mailService: {} } });
+        assert.deepEqual(s.wege(), [`${method} ${weg}`]);
+        assert.deepEqual(d.audit.map((e) => e.status), [code]);
+        const alles = r.text + JSON.stringify(r.headers) + JSON.stringify(d.audit);
+        for (const x of [d.tokens[0], 'Bearer', '127.0.0.1', raw]) assert.ok(!alles.includes(x), `„${x.slice(0, 8)}“ steht in Antwort oder Protokoll`);
+      });
+    }
+  });
+
+  test(`S573: access-mail über den Dienst, ${name}: genau eine Anfrage, Exit 1, „NICHT wiederholen“`, async (t) => {
+    await t.test('anlegen', async (t2) => {
+      const s = await lokalesGoogle(t2, tu);
+      kurzeZeitgrenze(t2, 2);
+      const { env } = await dienst(t2);
+      const r = await call(runMail, NEU, { env });
+      assert.equal(r.code, 1, r.err);
+      assert.match(r.err, new RegExp(`API ${code}; Entwurf evtl\\. angelegt.*NICHT wiederholen`));
+      assert.deepEqual(s.wege(), ['POST drafts']);
+    });
+    await t.test('ersetzen', async (t2) => {
+      const s = await lokalesGoogle(t2, tu);
+      kurzeZeitgrenze(t2, 2);
+      const { env } = await dienst(t2);
+      const r = await call(runMail, ['draft', '--from', 'hello', '--reply-to', 'm1', '--replace', 'alt1', '--body', 'Neu'], { env });
+      assert.equal(r.code, 1, r.err);
+      assert.match(r.err, new RegExp(`API ${code}; Entwurf evtl\\. ersetzt.*NICHT wiederholen`));
+      assert.ok(r.json.ersetzt.sicherung);
+      assert.deepEqual(s.wege(), ['PUT drafts/r-1']);
+    });
+    await t.test('löschen', async (t2) => {
+      const s = await lokalesGoogle(t2, tu);
+      kurzeZeitgrenze(t2, 2);
+      await dienst(t2);
+      await assert.rejects(loeschen(), (e) => new RegExp(`API ${code}; Entwurf evtl\\. gelöscht.*NICHT wiederholen`).test(e.message) && !('nichtsGeschrieben' in e));
+      assert.deepEqual(s.wege(), ['DELETE drafts/r-1']);
+    });
+    await t.test('draft-delete: unklar, Sicherung bleibt', async (t2) => {
+      const s = await lokalesGoogle(t2, tu);
+      kurzeZeitgrenze(t2, 2);
+      const { env } = await dienst(t2);
+      const abdruck = createHash('sha256').update(Buffer.from(ALT, 'base64url')).digest('hex').slice(0, 12);
+      const r = await call(runMail, ['draft-delete', '--from', BOX, '--draft', `r-1@alt1.${abdruck}`, '--delete'], { env });
+      assert.equal(r.code, 1, r.err);
+      assert.deepEqual(r.json.entwuerfe.map((e) => e.status), ['unklar']);
+      assert.match(r.json.entwuerfe[0].grund, new RegExp(`API ${code}; Entwurf evtl\\. gelöscht.*NICHT wiederholen`));
+      assert.ok(r.json.entwuerfe[0].sicherung);
+      assert.deepEqual(s.wege(), ['DELETE drafts/r-1']);
+    });
+  });
+}
+
+test('S573: Dienst, Abbruch und Zeitgrenze beim Lesen: 502 bzw. 504 mit festem Text, auch mitten in der Antwort', async (t) => {
+  const weg = Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect 10.9.8.7'), { code: 'ECONNREFUSED' }) });
+  const zeit = new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+  const ohneAufbau = Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('Connect Timeout Error'), { name: 'ConnectTimeoutError', code: 'UND_ERR_CONNECT_TIMEOUT' }) });
+  const vomSystem = Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect ETIMEDOUT 10.9.8.7'), { code: 'ETIMEDOUT' }) });
+  const mitten = (e, status = 200) => async () => ({ ok: status < 400, status, json: async () => { throw e; } });
+  const wirft = (e) => async () => { throw e; };
+  for (const [fetchImpl, code, grund] of [
+    [wirft(weg), 502, 'Verbindung zu Gmail abgebrochen'], [mitten(weg), 502, 'Verbindung zu Gmail abgebrochen'],
+    [wirft(zeit), 504, 'Gmail antwortet nicht rechtzeitig'], [mitten(zeit), 504, 'Gmail antwortet nicht rechtzeitig'],
+    [mitten(weg, 503), 502, 'Verbindung zu Gmail abgebrochen'], [mitten(zeit, 503), 504, 'Gmail antwortet nicht rechtzeitig'], // Codex B1
+    [wirft(ohneAufbau), 504, 'Gmail antwortet nicht rechtzeitig'], [wirft(vomSystem), 504, 'Gmail antwortet nicht rechtzeitig'], // Codex B2
+  ]) {
+    for (const pfad of ['profile', 'drafts']) {
+      await t.test(`${pfad} ${code}`, async (t2) => {
+        const d = await dienst(t2, { getToken: async () => 'T', fetchImpl });
+        const r = await d.roh('GET', pfad);
+        assert.equal(r.status, code, r.text);
+        assert.deepEqual(JSON.parse(r.text).error, { code, message: `Mail-Entwurfsdienst: ${grund}; nichts gelesen`, mailService: {} });
+      });
+    }
+  }
+});
+
+test('S573: Abbruch oder Zeitgrenze beim Token-Abruf gilt nicht als Antwort von Gmail; Fehler im Dienst selbst auch nicht', async (t) => {
+  const s = await lokalesGoogle(t);
+  const fehler = [
+    Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } }),
+    new DOMException('The operation was aborted due to timeout', 'TimeoutError'),
+  ];
+  const intern = { getToken: async () => 'T', fetchImpl: async () => { throw new TypeError('x is not a function'); } };
+  for (const extra of [...fehler.map((e) => ({ getToken: async () => { throw e; } })), intern]) {
+    await t.test(async (t2) => {
+      const d = await dienst(t2, extra);
+      const r = await d.roh('POST', 'drafts', { message: { raw: 'eA' } });
+      assert.equal(r.status, 500, r.text);
+      assert.deepEqual(JSON.parse(r.text).error, { code: 500, message: 'Mail-Entwurfsdienst: interner Fehler', mailService: {} });
+    });
+  }
   assert.deepEqual(s.wege(), []);
 });

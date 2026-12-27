@@ -17,7 +17,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { URL } from 'node:url';
-import { GmailBlockedError, GmailReadError, assertBalancedQuery, assertNoSend, checkServiceDraftsGet, gmailGet, historyParams, gmailPost, isUnclearStatus, serviceDraftDelete, serviceDraftsGet, GMAIL_COMPOSE, GMAIL_READONLY, GmailSendBlockedError } from '../gmail.js';
+import { GmailBlockedError, GmailReadError, assertBalancedQuery, assertNoSend, checkServiceDraftsGet, gmailGet, historyParams, gmailPost, isUnclearStatus, networkFailure, serviceDraftDelete, serviceDraftsGet, GMAIL_COMPOSE, GMAIL_READONLY, GmailSendBlockedError } from '../gmail.js';
 
 const LABEL_RE = /^[a-z0-9-]{3,40}$/;
 const DOMAIN_RE = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/;
@@ -62,13 +62,20 @@ class Absage extends Error {
 }
 
 /**
- * Aufruf an Gmail: 3xx und 421 werden 502 mit dem Status und fester Meldung (S569), nie Gmails Text oder Zieladresse. Nur um
- * Gmail-Aufrufe legen, nicht um den Token-Abruf: Dessen Fehler sagt nichts über den Entwurf.
+ * Aufruf an Gmail: 3xx und 421 werden 502 mit dem Status und fester Meldung (S569), eine abgebrochene Verbindung 502 und die
+ * Zeitgrenze 504 (S573); nie Gmails Text, Zieladresse oder der Text des Fehlers. Nur um Gmail-Aufrufe legen, nicht um den
+ * Token-Abruf: Dessen Fehler sagt nichts über den Entwurf.
  */
 async function vonGmail(aufruf, folge) {
   const pruefen = (s) => { if (isUnclearStatus(s)) throw new Absage(502, `Gmail antwortet ${s}; ${folge}`, s); };
   let r;
-  try { r = await aufruf; } catch (e) { pruefen(e?.status); throw e; }
+  try { r = await aufruf; } catch (e) {
+    pruefen(e?.status);
+    const netz = networkFailure(e);
+    if (netz === 'timeout') throw new Absage(504, `Gmail antwortet nicht rechtzeitig; ${folge}`);
+    if (netz) throw new Absage(502, `Verbindung zu Gmail abgebrochen; ${folge}`);
+    throw e;
+  }
   pruefen(r?.status);
   return r;
 }

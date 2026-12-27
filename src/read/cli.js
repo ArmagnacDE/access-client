@@ -11,7 +11,7 @@ import {
 } from '../gmail.js';
 import { AccessReadError, loadConfig, readToken, resolveAccount, resolveMailbox } from './accounts.js';
 import {
-  driveDownload, driveInfo, driveQuery, driveWhoami, folderQuery, idFrom, nameQuery, sheetTabs, sheetValues,
+  driveDownload, driveInfo, driveQuery, driveQuota, driveWhoami, folderQuery, idFrom, nameQuery, sheetTabs, sheetValues,
 } from './google-read.js';
 import { frist, googleInventory, onePasswordInventory } from './inventory.js';
 
@@ -31,6 +31,7 @@ export const USAGE = `access-read: nur lesender Zugang zu Gmail, Drive und Sheet
   access-read drive [--as <konto>] list <ordner-id|url> [--max 200]
   access-read drive [--as <konto>] info <datei-id|url>
   access-read drive [--as <konto>] get <datei-id|url> [--out <datei>] [--max-chars 50000]
+  access-read drive [--as <konto>] quota
   access-read sheets [--as <konto>] tabs <sheet-id|url>
   access-read sheets [--as <konto>] get <sheet-id|url> <bereich> [--unformatted]
 
@@ -266,7 +267,11 @@ async function cmdDrive(pos, opt, config, deps) {
   const account = filesAccount(config, opt);
   const f = deps.fetchImpl;
   const arg = rest.join(' ').trim();
-  if (!sub || !arg) throw new AccessReadError('drive <search|query|list|info|get> <…>', { usage: true });
+  if (sub === 'quota' && !arg) {
+    const token = await filesFor(account, 'drive', deps);
+    return { konto: account.email, speicher: await driveQuota({ token, fetchImpl: f }) };
+  }
+  if (!sub || !arg || sub === 'quota') throw new AccessReadError('drive <search|query|list|info|get> <…> | drive quota', { usage: true });
   if (sub === 'search' || sub === 'query' || sub === 'list') {
     const max = intOpt(opt, 'max', sub === 'list' ? 200 : 50, 1000);
     const q = sub === 'search' ? nameQuery(arg) : sub === 'list' ? folderQuery(arg) : arg;

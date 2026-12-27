@@ -52,8 +52,8 @@ export const USAGE = `access-mail: Mail-Entwürfe in einem Postfach der Domain a
 
 <postfach>: Adresse der Domain oder Kurzname (sascha, mail, hello, warehouse …), wie bei access-read mail.
 --reply-to: Antwort im Verlauf dieser Mail (ID aus access-read mail … search); Empfänger aus Reply-To bzw. From,
-            Betreff „Re: …“, wenn nicht angegeben. Unten steht das Zitat der Ausgangsmail wie in Gmail
-            („On … wrote:“); --no-quote lässt es weg.
+            Betreff „Re: …“, wenn nicht angegeben. Unten steht der bisherige Verlauf, neueste
+            Nachricht zuerst, nur was jeder Empfänger (An, Cc) schon kennt; --no-quote lässt ihn weg.
             Liegt im Verlauf schon ein Entwurf, wird nichts angelegt (Exit 3, die Ausgabe nennt ihn).
 --replace:  ersetzt genau diesen Entwurf (mit --reply-to im selben Verlauf) statt einen zweiten anzulegen. Der alte
             wird vorher unter ~/.local/state/access-mail/draft-backup gesichert. Wurde er inzwischen bearbeitet (neue Nachrichten-ID),

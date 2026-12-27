@@ -362,24 +362,51 @@ access-mail draft --from <postfach> --reply-to <mail-id> (--body … | --body-fi
 - Legt **einen** Entwurf im gewählten Postfach an (über `mailDelegation`, Scope `gmail.compose`), prüft vorher das
   Gmail-Profil. Antwort: Verlauf, `In-Reply-To`/`References`, Empfänger aus `Reply-To` bzw. `From`, Betreff „Re: …“;
   die Ausgangsmail geht durch den Wächter (Sicherheitsmails gesperrt).
-- **Zitat der Ausgangsmail (ab v1.13.0):** Eine Antwort hängt unten den bisherigen Verlauf an wie eine normale
-  Gmail-Antwort. HTML-Entwurf: zwei `<br>`, dann `<div class="gmail_quote">` mit der Zeile „On <Date> <From> wrote:“ und
-  einem `<blockquote class="gmail_quote">` mit dem HTML-Body der Ausgangsmail (ohne HTML-Teil: ihr Klartext, escapt, mit
-  `<br>`). Klartext-Entwurf: eine Leerzeile, „On … wrote:“, darunter jede Zeile mit „> “. Gelesen wird die Ausgangsmail
-  dafür mit `format=full` über denselben Wächter und `gmail.readonly`; zitiert wird nur der Body (erster
-  `text/plain`- bzw. `text/html`-Teil, Zeichensatz des Teils), nie ein Anhang. Das zitierte HTML ist fremder Inhalt und
-  läuft durch `sanitizeHtml` (`src/mail/quote.js`): `script`, `style`, `head`, `iframe`, `object`, `embed`, `svg` u. a.
-  fallen samt Inhalt weg, ebenso Kommentare, `on…`-Attribute, `srcdoc` und URLs mit `javascript:`, `vbscript:` oder
-  `data:` (außer Bildern in `src`); jedes übrige Tag wird aus geprüften Teilen neu geschrieben. `--no-quote`
-  (Bibliothek: `quote: false`) lässt das Zitat weg und liest die Ausgangsmail wie bisher nur als Kopfzeilen.
-  Die JSON-Ausgabe nennt `zitat: true/false`. Ein Lesefehler der Ausgangsmail bricht weiter ab (Exit 1); scheitert nur
-  der Bau des Zitats, entsteht der Entwurf ohne Zitat mit `zitat: false` und `zitatGrund`. Das Zitat-HTML wird
-  zusätzlich ausbalanciert (End-Tags ohne offenes Element fallen weg), `style` behält nur Farben, Schrift, Abstände,
+- **Bisheriger Verlauf unter der Antwort (ab v1.21.0, S578, Sascha 27.12.2026):** Eine Antwort trägt unten alle früheren
+  Nachrichten des Gmail-Verlaufs, neueste zuerst, jede einmal, je mit Absender und Datum, auch wenn der Kunde sie nicht
+  mitgeschickt hat. Gebaut wird er aus dem frisch gelesenen Verlauf (`threads/<id>`, `format=full`), nie aus dem Zitat eines
+  alten Entwurfs; `--replace` ergibt ihn also wieder genau einmal. `--no-quote` (Bibliothek: `quote: false`) lässt ihn weg
+  und liest wie bisher nur Kopfzeilen.
+  - *Aufbau:* genau der der Support-App („Am 24.11.2026 um 10:00 Uhr schrieb …:“, HTML als `gmail_quote`, Klartext als
+    „> “-Block, darin ältere Nachrichten mit „> >“). Sie vergleicht das Zitat jedes Entwurfs wörtlich mit dem Gespräch und warnt
+    bei jeder Abweichung. Darum keine eigenen Köpfe, Hinweise oder Umbrüche einbauen; siehe „Vertrag mit der Support-App“.
+  - *Wer was sieht:* Mit geht nur, woran **jeder** Empfänger des Entwurfs (An und Cc, auch bei `--to`/`--cc`) beteiligt war
+    (From, Reply-To, To oder Cc). Der Rest fehlt, z. B. eine Weiterleitung an die Spedition; eine unlesbare Kopfzeile zählt als
+    nicht beteiligt. Nie dabei: Papierkorb, Entwürfe, Bcc. Ein Verlauf mit einer Sicherheitsmail ist wie bisher ganz gesperrt.
+    Wiederholt eine Nachricht in ihrem Zitat Text aus einer solchen fehlenden (verändert oder weitergeleitet), fehlt sie auch.
+    Das ist strenger als in der App; erkannt wird es an sechs gleichen Wörtern am Stück, umformulierter Text also nicht.
+  - *Jede Nachricht einmal:* Ihr Zitat am Ende fällt weg, wenn es ganz in älteren Nachrichten steht; sonst bleibt es.
+  - *Fremder Inhalt* geht nur als maskierter Klartext mit, ohne Bilder und Anhänge.
+  - *Länge:* höchstens 100.000 Zeichen und so viel, wie die App von einem Entwurf liest (Klartext rund 200.000 Bytes mit dem
+    eigenen Text). Dann fehlen die ältesten, mit Hinweis im Entwurf; eine zu lange neueste ist gekürzt, ebenso mit Hinweis.
+  - *Nur eine Nachricht im Verlauf:* ihr Zitat mit Formatierung wie seit v1.13.0 (nächster Punkt).
+  - *Ausgabe:* `zitat: true/false`. `zitatHinweis` nennt, wie viele Nachrichten fehlen und warum; im Entwurf steht das nur bei
+    der Länge. Kennt ein Empfänger keine Nachricht des Verlaufs, entsteht der Entwurf ohne Verlauf (`zitat: false`, `zitatGrund`),
+    ebenso, wenn nur der Bau scheitert. Ein Lesefehler bricht vor dem Schreiben ab (Exit 1).
+- **Zitat einer einzelnen Mail (seit v1.13.0):** wie eine normale Gmail-Antwort. HTML-Entwurf: zwei `<br>`, dann
+  `<div class="gmail_quote">` mit der Zeile „On <Date> <From> wrote:“ und einem `<blockquote class="gmail_quote">` mit dem
+  HTML-Body der Mail (ohne HTML-Teil: ihr Klartext, escapt, mit `<br>`). Klartext-Entwurf: eine Leerzeile, „On … wrote:“,
+  darunter jede Zeile mit „> “. Zitiert wird nur der Body (erster `text/plain`- bzw. `text/html`-Teil, Zeichensatz des Teils),
+  nie ein Anhang. Das zitierte HTML ist fremder Inhalt und läuft durch `sanitizeHtml` (`src/mail/quote.js`): `script`, `style`,
+  `head`, `iframe`, `object`, `embed`, `svg` u. a. fallen samt Inhalt weg, ebenso Kommentare, `on…`-Attribute, `srcdoc` und URLs
+  mit `javascript:`, `vbscript:` oder `data:` (außer Bildern in `src`); jedes übrige Tag wird aus geprüften Teilen neu
+  geschrieben und ausbalanciert (End-Tags ohne offenes Element fallen weg), `style` behält nur Farben, Schrift, Abstände,
   Ränder, `text-align` und Maße, eingebettete Bilder (`cid:`) werden zu ihrem alt-Text, ein gekürzter HTML-Teil endet
   mit „[…]“, HTML-Teile mit `Content-Disposition: attachment` werden nie zitiert.
+- **Update (v1.21.0) für Aufrufer der Bibliothek:** `draftMail` mit `replyTo` hängt jetzt den ganzen Verlauf an, nicht nur die
+  Ausgangsmail, und liest dafür den Verlauf statt der einen Mail mit `format=full` (eine Anfrage). Wer Antworten in der Größe
+  begrenzt, etwa das Unraid-Werkzeug `mail_draft` (5 MB), bricht bei einem größeren Verlauf mit einem Lesefehler ab, nichts
+  angelegt; `quote: false` geht dann noch. Text oder HTML ohne eigenes Zitat übergeben, sonst steht es doppelt da. Neu im Ergebnis:
+  `zitatHinweis`; `zitat: false` mit `zitatGrund` gibt es jetzt auch, wenn ein Empfänger nichts vom Verlauf kennt.
+- **Vertrag mit der Support-App:** `src/mail/support-quotes.js`, `support-text.js` und `history.js` bauen nach, was die App in
+  `lib/quotes.mjs`, `lib/mail-text.mjs`, `lib/mailbox.mjs`, `lib/contact-form.mjs` und `lib/history-quote.mjs` tut. Ändert eine
+  Seite das, die andere mitziehen. Die CI prüft gegen gespeicherte Ergebnisse der App (`test/fixtures/support-history.json`);
+  gegen ihren Code prüft, wer beide Repos hat (`$T` ein Temp-Ordner mit `lib/` der App und in `node_modules` das `access-client`
+  und `entities` aus ihrer `package.json`; `SUPPORT_APP_WRITE=1` schreibt die Ergebnisse neu):
+  `SUPPORT_APP_DIR=$T node --test test/support-app-contract.test.mjs`.
 - **Update (v1.13.0) für Aufrufer der Bibliothek:** Das Zitat ist auch in `draftMail` (`access-client/mail`) Standard,
   nicht nur im Befehl. Wer `draftMail` mit `replyTo` aufruft, etwa das Unraid-Werkzeug `mail_draft`, bekommt nach dem
-  Update unten das Zitat der Ausgangsmail und liest sie dafür mit `format=full`. Abschalten: `quote: false` übergeben.
+  Update unten das Zitat der Ausgangsmail (ab v1.21.0 den ganzen Verlauf). Abschalten: `quote: false` übergeben.
 - **Ein Entwurf je Verlauf (ab v1.14.0, Sascha 22.12.2026):** Liegt im Verlauf der Ausgangsmail schon ein Entwurf (nicht
   im Papierkorb), legt `--reply-to` keinen zweiten an: **Exit 3**, die JSON-Ausgabe nennt unter `vorhandeneEntwuerfe`
   jeden mit `nachrichtId`, Empfänger, Betreff und Datum. Geprüft wird nur dieser Verlauf, nicht andere Mails an dieselbe
@@ -618,6 +645,8 @@ Einstellungen, watch, Batch und Upload gibt es dort nicht, auch nicht auf wörtl
   `CODE_MAIL_SENDERS` exportiert das Paket nicht mehr (die Hülle des Aufrufers tut es); neu `SEND_BLOCKED_DEFAULT`,
   `gmailGuardConfig()`.
 - `gmail`: `readPortalCodeMails` verlangt `codeMailSenders` als Pflichtparameter.
+- neu (v1.21.0) `access-mail draft --reply-to` und `draftMail`: ganzer Verlauf unter der Antwort im Aufbau der Support-App, nur was
+  jeder Empfänger kennt; `zitatHinweis` (S578, Sascha 27.12.2026, Thema 139)
 - behoben (v1.20.1) Entwürfe, deren Entwurfs-ID die Form `s:<Ziffern>` hat, lassen sich löschen und ersetzen, auch über den
   Mail-Entwurfsdienst (Client und Dienst brauchen beide diese Version). Vorher meldete `findDraft` fälschlich „anderer Verlauf“.
   Eine Entwurfs-ID in unbekannter Form hat jetzt eine eigene Meldung; Nachrichten- und Verlaufs-IDs unverändert streng (S582)

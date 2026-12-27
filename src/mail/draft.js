@@ -11,7 +11,8 @@ import {
   addressesOf, attachmentNames, draftBackupDir, DraftExistsError, draftSummary, draftThreadId, isDraft, looksLikeReply, mailToken, MESSAGE_ID_RE, messageOrNull,
   probe, readDraftMessage, removeBackup, ReplaceMismatchError, ReplaceUnverifiedError, sameDraft, saveDraftBackup, threadDrafts,
 } from './existing-draft.js';
-import { buildQuote, withQuote } from './quote.js';
+import { buildThreadQuote } from './history.js';
+import { withQuote } from './quote.js';
 import { lockThread } from './thread-lock.js';
 
 export { DraftExistsError, ReplaceMismatchError, ReplaceUnverifiedError };
@@ -94,27 +95,16 @@ export function addressList(v, feld) {
   });
 }
 
-/**
- * Kopfzeilen der Ausgangsmail für eine Antwort (über den Wächter, Scope gmail.readonly). Mit `quote` liest sie die
- * Mail mit format=full und liefert das Zitat ihres Bodys (src/mail/quote.js), sonst nur die Kopfzeilen (metadata).
- */
-async function replyBase(keyFile, mailbox, id, fetchImpl, quote, quoteBuilder) {
+/** Kopfzeilen der Ausgangsmail für eine Antwort (über den Wächter, Scope gmail.readonly). */
+async function replyBase(keyFile, mailbox, id, fetchImpl) {
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(String(id))) throw new AccessReadError('replyTo braucht eine Mail-ID (aus der Suche)', { usage: true });
   const m = await gmailGet({
     token: await mailToken(keyFile, mailbox, GMAIL_READONLY, fetchImpl), mailbox, path: `messages/${id}`, fetchImpl,
-    params: quote ? { format: 'full' } : { format: 'metadata', metadataHeaders: ['From', 'To', 'Reply-To', 'Subject', 'Message-ID', 'References'] },
+    params: { format: 'metadata', metadataHeaders: ['From', 'To', 'Reply-To', 'Subject', 'Message-ID', 'References'] },
   });
   if (m?.id !== id || typeof m.threadId !== 'string') throw new AccessReadError('Ausgangsmail: Antwort unvollständig');
   const messageId = msgIdList(headerOf(m, 'Message-ID'));
-  // Ein Lesefehler oben bricht ab (Exit 1). Scheitert nur das Zitat selbst, entsteht der Entwurf ohne Zitat und die
-  // Ausgabe nennt den Grund (PR #22), denn die Antwort ist wichtiger als der Verlauf darunter.
-  let zitat = null;
-  let zitatGrund = null;
-  if (quote) {
-    try { zitat = quoteBuilder(m); } catch (e) { zitatGrund = `Zitat nicht gebaut: ${String(e?.message ?? e).slice(0, 200)}`; }
-  }
   return {
-    zitat, zitatGrund,
     // Antwort auf die eigene Mail (letzte im Verlauf von diesem Postfach): an deren Empfänger, nicht an sich selbst (N1)
     an: emailOf(headerOf(m, 'From')) === mailbox ? headerOf(m, 'To') : (headerOf(m, 'Reply-To') || headerOf(m, 'From')), betreff: headerOf(m, 'Subject'),
     reply: { inReplyTo: messageId, references: `${msgIdList(headerOf(m, 'References'))} ${messageId}`.trim(), threadId: m.threadId },
@@ -230,11 +220,12 @@ async function replaceDraft({ readToken, mailbox, threadId, alt, raw, backupDir,
  * @param {{ keyFile: string, mailbox: string, to?: string|string[]|null, cc?: string|string[]|null, subject?: string|null,
  *   text?: string, html?: string, replyTo?: string|null, quote?: boolean, attachments?: Array<{ filename, mime, bytes: Buffer }>,
  *   replace?: string|null, backupDir?: string, probeDelaysMs?: number[], draftLinks?: Object<string, string>, fetchImpl?: typeof fetch }} o
- *   quote (Standard true): bei replyTo den Body der Ausgangsmail unten zitieren wie Gmail
- *   zitat in der Antwort: true, wenn das Zitat im Entwurf steht; scheitert nur sein Bau, false mit zitatGrund.
+ *   quote (Standard true): bei replyTo unten den bisherigen Verlauf anhängen (history.js), frisch gelesen
+ *   zitat in der Antwort: true, wenn der Verlauf im Entwurf steht. false mit zitatGrund, wenn nur sein Bau scheitert oder kein
+ *   Empfänger alle Nachrichten kennt; zitatHinweis sagt, was im Verlauf fehlt.
  *   draftLinks (ab v1.16.0): je Postfach (klein geschrieben) der Anfang des Links auf einen Entwurf, siehe draft-link.js;
  *   ohne Eintrag zeigt `link` wie bisher auf die Entwürfe in Gmail.
- *   quoteBuilder nur für Tests (Standard buildQuote).
+ *   quoteBuilder nur für Tests (Standard buildThreadQuote).
  *   replace: Nachrichten-ID des alten Entwurfs im selben Verlauf, den dieser hier ersetzt; der alte wird vorher nach
  *   backupDir gesichert. Ohne replyTo (ab v1.14.1) nur für eine neue Mail, die allein in ihrem Verlauf liegt; to und
  *   subject sind dann Pflicht, und `verlauf` im Ergebnis kann ein anderer sein als vorher. Ohne replace wirft draftMail bei replyTo DraftExistsError, wenn im Verlauf schon
@@ -242,9 +233,9 @@ async function replaceDraft({ readToken, mailbox, threadId, alt, raw, backupDir,
  *   Mit replace: Weicht der alte Entwurf in An, Cc, Bcc oder Absender ab, wirft draftMail ReplaceMismatchError (nichts
  *   geändert); ein übergebenes to bzw. cc (auch [] = bewusst ohne) gilt als Entscheidung. Ist nach dem PUT nicht belegt,
  *   dass richtig ersetzt ist: ReplaceUnverifiedError, nicht wiederholen.
- * @returns {Promise<{ postfach, entwurfId, nachrichtId, verlauf, an, cc, betreff, anhaenge, zitat, zitatGrund?, ersetzt?, gegenprobe?, link }>}
+ * @returns {Promise<{ postfach, entwurfId, nachrichtId, verlauf, an, cc, betreff, anhaenge, zitat, zitatGrund?, zitatHinweis?, ersetzt?, gegenprobe?, link }>}
  */
-export async function draftMail({ keyFile, mailbox, to = null, cc = null, subject = null, text, html, replyTo = null, quote = true, attachments = [], replace = null, backupDir = draftBackupDir(), probeDelaysMs, draftLinks = {}, fetchImpl = fetch, quoteBuilder = buildQuote }) {
+export async function draftMail({ keyFile, mailbox, to = null, cc = null, subject = null, text, html, replyTo = null, quote = true, attachments = [], replace = null, backupDir = draftBackupDir(), probeDelaysMs, draftLinks = {}, fetchImpl = fetch, quoteBuilder = buildThreadQuote }) {
   if (!keyFile || !mailbox) throw new Error('draftMail: keyFile und mailbox sind Pflicht');
   if ((typeof text === 'string') === (typeof html === 'string')) throw new AccessReadError('genau eins von text oder html', { usage: true });
   if (!replyTo && (!to || !subject)) throw new AccessReadError('to und subject sind Pflicht (oder replyTo)', { usage: true });
@@ -258,14 +249,12 @@ export async function draftMail({ keyFile, mailbox, to = null, cc = null, subjec
   let betreff = subject;
   let reply = null;
   let basis = null;
-  let inhalt = typeof html === 'string' ? { html } : { text };
-  let zitatGrund = null;
-  let zitat = false;
+  const inhalt = typeof html === 'string' ? { html } : { text };
+  const mitVerlauf = Boolean(replyTo) && quote !== false;
+  let zitat = { zitat: false };
   if (replyTo) {
-    basis = await replyBase(keyFile, mailbox, replyTo, fetchImpl, quote !== false, quoteBuilder);
+    basis = await replyBase(keyFile, mailbox, replyTo, fetchImpl);
     reply = basis.reply;
-    zitatGrund = basis.zitatGrund;
-    if (basis.zitat) { inhalt = withQuote(inhalt, basis.zitat); zitat = true; }
     if (!an) an = addressList(basis.an.replace(/[\r\n]/g, ' '), 'to');
     if (betreff == null) betreff = /^\s*(re|aw|antw)\s*:/i.test(basis.betreff) ? basis.betreff : `Re: ${basis.betreff}`;
   }
@@ -279,7 +268,7 @@ export async function draftMail({ keyFile, mailbox, to = null, cc = null, subjec
   const fertig = (r) => ({
     postfach: r.mailbox, entwurfId: r.draftId, nachrichtId: r.messageId, verlauf: r.threadId, an, cc: kopie, betreff,
     anhaenge: attachments.map((a) => ({ datei: a.filename, bytes: a.bytes.length })),
-    zitat, ...(zitatGrund ? { zitatGrund } : {}),
+    ...zitat,
     ...(r.ersetzt ? { ersetzt: r.ersetzt, gegenprobe: r.gegenprobe } : {}),
     link: draftLink({ mailbox: r.mailbox, threadId: r.threadId, draftLinks }),
   });
@@ -290,9 +279,18 @@ export async function draftMail({ keyFile, mailbox, to = null, cc = null, subjec
   const freigeben = await lockThread({ mailbox, threadId });
   try {
     const readToken = await mailToken(keyFile, mailbox, GMAIL_READONLY, fetchImpl);
-    const verlauf = await threadDrafts({ token: readToken, mailbox, threadId, enthaelt: replyTo, fetchImpl });
+    const verlauf = await threadDrafts({ token: readToken, mailbox, threadId, enthaelt: replyTo, voll: mitVerlauf, fetchImpl });
+    if (replace == null && verlauf.entwuerfe.length) throw new DraftExistsError({ postfach: mailbox, verlauf: threadId, entwuerfe: verlauf.entwuerfe });
+    // Ein Lesefehler oben bricht ab. Scheitert nur der Bau des Verlaufs, entsteht der Entwurf ohne ihn, und die Ausgabe nennt den
+    // Grund (PR #22): Die Antwort ist wichtiger als der Verlauf darunter.
+    if (mitVerlauf) {
+      try {
+        const z = quoteBuilder(verlauf.messages, { mailbox, recipients: [...an, ...kopie], own: inhalt });
+        if (z.quote) Object.assign(draft, withQuote(inhalt, z.quote));
+        zitat = z.quote ? { zitat: true, ...(z.note ? { zitatHinweis: z.note } : {}) } : { zitat: false, zitatGrund: z.note };
+      } catch (e) { zitat = { zitat: false, zitatGrund: `Zitat nicht gebaut: ${String(e?.message ?? e).slice(0, 200)}` }; }
+    }
     if (replace == null) {
-      if (verlauf.entwuerfe.length) throw new DraftExistsError({ postfach: mailbox, verlauf: threadId, entwuerfe: verlauf.entwuerfe });
       return fertig(await createCheckedDraft({ ...draft, token: await composeToken() }));
     }
     const { alt, raw } = await checkReplace({ readToken, mailbox, threadId, verlauf, id: replace, allein: !reply, attachments, empfaenger: { an, kopie, toGegeben: to != null, ccGegeben: cc != null }, fetchImpl });

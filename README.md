@@ -611,9 +611,9 @@ Einstellungen, watch, Batch und Upload gibt es dort nicht, auch nicht auf wörtl
   `CODE_MAIL_SENDERS` exportiert das Paket nicht mehr (die Hülle des Aufrufers tut es); neu `SEND_BLOCKED_DEFAULT`,
   `gmailGuardConfig()`.
 - `gmail`: `readPortalCodeMails` verlangt `codeMailSenders` als Pflichtparameter.
-- neu (nach v1.18.0) Löschen: 421 heißt immer „evtl. gelöscht“, auch mit Fehler-JSON; Mail-Entwurfsdienst: Verbindungsabbruch zu
+- neu (v1.19.0) Löschen: 421 heißt immer „evtl. gelöscht“, auch mit Fehler-JSON; Mail-Entwurfsdienst: Verbindungsabbruch zu
   Gmail als 502, Zeitgrenze als 504 statt „interner Fehler“ (S573)
-- neu (nach v1.18.0) Mail-Entwurfsdienst: 3xx und 421 von Gmail als 502 mit dem Status statt „interner Fehler“, beim Löschen statt
+- neu (v1.19.0) Mail-Entwurfsdienst: 3xx und 421 von Gmail als 502 mit dem Status statt „interner Fehler“, beim Löschen statt
   der rohen Antwort; `access-mail` nennt den Status (S569)
 - neu (v1.18.0) `access-mail draft`: nach dem Absenden immer Exit 1 mit „NICHT wiederholen“, Exit 2 und 3 nur davor (S361);
   Entwürfe gehen mit genau einer Anfrage raus, auch bei 307, 308 und 421 (S566)

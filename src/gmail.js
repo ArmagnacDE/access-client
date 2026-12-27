@@ -96,11 +96,19 @@ const draftWrites = new AsyncLocalStorage();
 /** `fn` ausführen; `onWrite` läuft darin direkt vor jedem Absenden an drafts (POST) bzw. drafts/<id> (PUT). */
 export const watchDraftWrites = (onWrite, fn) => draftWrites.run(onWrite, fn);
 
+// Nodes eigenes fetch, festgehalten beim Laden: Wer es (oder nichts) angibt, bekommt zum Schreiben sendDraftOnce. Ein anderer
+// fetchImpl, auch ein später ersetztes globales fetch, bleibt der Transport (Tests, eigene Hüllen).
+const nodeFetch = globalThis.fetch;
+
 /**
  * Die gemeinsame Hülle für schreibende Gmail-Aufrufe (createDraft, createCheckedDraft; updateCheckedDraft mit PUT
  * drafts/<id>).
  * Lehnt Versand-Pfade ab, bevor irgendetwas gesendet wird, und erlaubt nur die Entwurfs-Pfade.
- * @returns {Promise<Response>} die rohe Antwort; Fehlerbehandlung macht der Aufrufer.
+ * Genau eine Anfrage (S566): Der Standard-Transport ist sendDraftOnce, nicht fetch. Weiterleitung und 421 belegen nicht, dass
+ * nichts geschrieben ist; sie werfen (`status`), weil Aufrufer jede andere Antwort unter 500 als „nicht angelegt“ werten.
+ * Mit eigenem fetchImpl gehen Weiterleitungen über `redirect: 'manual'` aus; eine Wiederholung bei 421 darin nicht.
+ * @returns {Promise<{ ok: boolean, status: number, json: () => Promise<any> }>} die Antwort (mit eigenem fetchImpl dessen
+ *   Antwort); Fehlerbehandlung macht der Aufrufer.
  */
 export async function gmailPost({ token, mailbox = 'me', path, body, method = 'POST', fetchImpl = fetch, timeoutMs = 30_000 }) {
   assertNoSend(path);
@@ -111,12 +119,18 @@ export async function gmailPost({ token, mailbox = 'me', path, body, method = 'P
   if (!token) throw new Error('Gmail: kein Zugangstoken');
   const url = `${GMAIL_USERS}${encodeURIComponent(mailbox)}/${path}`;
   draftWrites.getStore()?.();
-  return (isServiceToken(token) ? mailServiceFetch : fetchImpl)(url, {
+  const senden = isServiceToken(token) ? mailServiceFetch : fetchImpl === nodeFetch ? sendDraftOnce : fetchImpl;
+  const res = await senden(url, {
     method: m,
+    redirect: 'manual',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(timeoutMs),
   });
+  if ((res.status >= 300 && res.status < 400) || res.status === 421) {
+    throw Object.assign(new Error(`Gmail: API ${res.status}, Ausgang unklar`, { cause: { code: `HTTP_${res.status}` } }), { status: res.status });
+  }
+  return res;
 }
 
 // Löschen: einziger Weg, bewusst neben gmailPost und nicht exportiert. Der Pfad entsteht hier aus der Entwurfs-ID, eine
@@ -124,24 +138,36 @@ export async function gmailPost({ token, mailbox = 'me', path, body, method = 'P
 // drafts.delete löscht sofort und endgültig (kein Papierkorb) und braucht nur gmail.compose.
 const DRAFT_ID_RE = /^[A-Za-z0-9_-]{1,200}$/;
 const ANSWER_MAX = 64 * 1024; // so viel einer Antwort wird behalten; mehr ist keine Gmail-Antwort auf ein Löschen
+const DRAFT_ANSWER_MAX = 16 * 1024 * 1024; // Antwort auf Anlegen/Ändern: nur gegen Unsinn, vorher (fetch) ohne Grenze
 
 /**
  * Genau eine Anfrage an genau diese Adresse. Nicht fetch: Das folgt Weiterleitungen (307 → zweites Löschen auf einem anderen
- * Ziel) und wiederholt bei 421 von selbst, was sich nicht abschalten lässt (Codex PR #25). node:https tut beides nie; `agent:
- * false` nimmt dazu eine frische Verbindung. Eine abgebrochene Antwort ist ein Fehler, nie eine leere Antwort.
+ * Ziel, zweiter Entwurf) und wiederholt bei 421 von selbst, was sich nicht abschalten lässt (Codex PR #25). node:https tut
+ * beides nie; `agent: false` nimmt dazu eine frische Verbindung. Eine abgebrochene Antwort ist ein Fehler, nie eine leere
+ * Antwort.
  */
-function requestOnce(url, { method, headers, signal }) {
+function requestOnce(url, { method, headers, signal, body, answerMax = ANSWER_MAX }) {
   return new Promise((ok, fehler) => {
     const req = https.request(url, { method, headers, signal, agent: false }, (res) => {
       const teile = [];
       let laenge = 0;
-      res.on('data', (c) => { if (laenge < ANSWER_MAX) teile.push(c); laenge += c.length; });
+      res.on('data', (c) => { if (laenge < answerMax) teile.push(c); laenge += c.length; });
       res.on('error', fehler);
       res.on('end', () => ok({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, json: async () => JSON.parse(Buffer.concat(teile).toString('utf8')) }));
     });
     req.on('error', fehler);
-    req.end();
+    req.end(body);
   });
+}
+
+/** requestOnce für Entwürfe; Fehler in der Form von fetch (Aufrufer lesen e.cause.code bzw. bei Zeitüberschreitung e.name). */
+async function sendDraftOnce(url, { method, headers, signal, body }) {
+  try {
+    return await requestOnce(url, { method, headers, signal, body, answerMax: DRAFT_ANSWER_MAX });
+  } catch (e) {
+    if (signal.aborted) throw signal.reason;
+    throw new TypeError('fetch failed', { cause: e });
+  }
 }
 
 function gmailDeleteDraft({ token, mailbox, draftId, deleteImpl, timeoutMs = 30_000 }) {
@@ -292,6 +318,9 @@ export async function createDraft(to, subject, htmlBody, cc, { token, fetchImpl 
   return json.id; // draft id
 }
 
+/** Warum gmailPost geworfen hat, für „Entwurf evtl. …“: Antwort ohne Aussage (3xx, 421) oder Netzfehler. */
+const abortReason = (e) => (e?.status ? `API ${e.status}` : `Verbindung abgebrochen (${e?.cause?.code ?? e?.name ?? 'Fehler'})`);
+
 /** Volle Adresse des erwarteten Postfachs (klein), sonst Fehler. */
 function wantedMailbox(expectedMailbox) {
   const want = String(expectedMailbox ?? '').trim().toLowerCase();
@@ -339,7 +368,7 @@ export async function createCheckedDraft({ token, expectedMailbox, to, subject, 
     res = await gmailPost({ token, mailbox: want, path: 'drafts', body: { message }, fetchImpl });
   } catch (e) {
     if (e instanceof GmailSendBlockedError) throw e;
-    throw new Error(`Gmail-Entwurf: Verbindung abgebrochen (${e?.cause?.code ?? e?.name ?? 'Fehler'}); Entwurf evtl. angelegt, im Postfach prüfen, NICHT wiederholen`);
+    throw new Error(`Gmail-Entwurf: ${abortReason(e)}; Entwurf evtl. angelegt, im Postfach prüfen, NICHT wiederholen`);
   }
   const json = await res.json().catch(() => ({}));
   if (res.status >= 500) throw new Error(`Gmail-Entwurf: API ${res.status}; Entwurf evtl. angelegt, im Postfach prüfen, NICHT wiederholen`);
@@ -448,7 +477,7 @@ export async function updateCheckedDraft({ token, expectedMailbox, messageId, pr
     res = await gmailPost({ token, mailbox: want, method: 'PUT', path: `drafts/${draftId}`, body: { id: draftId, message }, fetchImpl });
   } catch (e) {
     if (e instanceof GmailSendBlockedError) throw Object.assign(e, { nichtsGeschrieben: true });
-    throw new Error(`Gmail-Entwurf: Verbindung abgebrochen (${e?.cause?.code ?? e?.name ?? 'Fehler'}); Entwurf evtl. ersetzt, im Postfach prüfen, NICHT wiederholen`);
+    throw new Error(`Gmail-Entwurf: ${abortReason(e)}; Entwurf evtl. ersetzt, im Postfach prüfen, NICHT wiederholen`);
   }
   const json = await res.json().catch(() => ({}));
   if (res.status >= 500) throw new Error(`Gmail-Entwurf: API ${res.status}; Entwurf evtl. ersetzt, im Postfach prüfen, NICHT wiederholen`);

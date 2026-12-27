@@ -80,6 +80,12 @@ export * from 'access-client/gmail';
 - **Entwurf mit Profil-Prüfung:** `createCheckedDraft({ token, expectedMailbox, to, subject, html | text, attachments, cc, reply })`
   legt genau einen Entwurf an, und nur, wenn das Gmail-Profil des Tokens `expectedMailbox` ist. Bei 5xx oder
   Verbindungsabbruch kein zweiter Versuch (der Entwurf kann trotzdem entstanden sein), Fehler mit „NICHT wiederholen“.
+- **Anlegen und Ändern ist genau eine Anfrage (S566):** `gmailPost` schreibt über `node:https` statt über `fetch`, auch im
+  Mail-Entwurfsdienst, weil `fetch` einer 307/308 folgt und bei 421 von selbst wiederholt, jeweils mit dem ganzen Entwurf.
+  Antwortet Gmail mit 3xx oder 421, wirft `gmailPost` (`status` am Fehler), der Ausgang ist unklar. Die Antwort hat nur `ok`,
+  `status` und `json()`. Ein eigener `fetchImpl` bleibt der Transport (so ersetzen ihn Tests): Weiterleitungen sind dort aus
+  (`redirect: 'manual'`), die Wiederholung bei 421 lässt sich nicht abschalten, wenn er selbst `fetch` ruft. Ersetzt ein Test
+  das globale `fetch`, muss das nach dem Laden von `access-client/gmail` geschehen, sonst ginge das Schreiben ins echte Netz.
 - **Entwurf ersetzen (ab v1.14.0):** `updateCheckedDraft({ …wie oben, messageId, previousRaw, reply: { threadId, … } })`
   ändert genau den Entwurf mit dieser Nachrichten-ID in diesem Verlauf (PUT `drafts/<id>`), mit denselben Prüfungen und
   ohne zweiten Versuch. Die Entwurfs-ID löst `resolveDraftId` vorher auf (holt nur IDs, festes `fields`). Direkt vor dem
@@ -664,7 +670,7 @@ Einstellungen, watch, Batch und Upload gibt es dort nicht, auch nicht auf wörtl
 npm test
 ```
 
-Ohne Netz; Google und 1Password sind Attrappen, Token-Dateien erfundene Werte in Wegwerf-Ordnern.
+Ohne echtes Netz (höchstens Server auf 127.0.0.1); Google und 1Password sind Attrappen, Token-Dateien erfundene Werte in Wegwerf-Ordnern.
 
 ## Lizenz
 

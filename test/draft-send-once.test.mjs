@@ -1,0 +1,204 @@
+// S566 „Entwurf nie doppelt absenden“: fetch folgt 307/308 und wiederholt bei 421 von selbst, mit dem ganzen Entwurf. Hier
+// läuft der echte Standard-Transport (kein fetchImpl) gegen einen lokalen Server; umgelenkt ist nur das Ziel der Verbindung.
+// Ohne Netz, alle Daten erfunden.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import https from 'node:https';
+import path from 'node:path';
+import { call, DOM, google, SA_KEY, setup } from './helpers/google-mail-fake.mjs';
+import { run as runMail } from '../src/mail/cli.js';
+import { configureGmailGuard, createCheckedDraft, gmailPost, updateCheckedDraft } from '../src/gmail.js';
+import { getDelegatedToken } from '../src/google-auth.js';
+import { createMailService, validateServiceConfig } from '../src/mail-service/server.js';
+
+configureGmailGuard({ blockedLabel: 'agent-no-read', requireLabel: true, blockSecurityContent: true });
+
+const BOX = `hello@${DOM}`;
+const NEU = ['draft', '--from', 'hello', '--to', 'kunde@example.com', '--subject', 'Grüße', '--body', 'Schöne Grüße'];
+const b64 = (s) => Buffer.from(s).toString('base64url');
+const ALT = b64('To: Kunde <k@kunde.example>\r\nSubject: Re: Frage\r\n\r\nAlter Text\r\n');
+const mails = () => ({
+  m1: { labels: ['INBOX'], headers: { From: 'Kunde <k@kunde.example>', To: BOX, Subject: 'Frage', 'Message-ID': '<m1@x>' }, body: { mimeType: 'text/plain', body: { data: b64('Hallo') } }, thread: 't-1' },
+  alt1: { labels: ['DRAFT'], headers: { From: BOX, To: 'Kunde <k@kunde.example>', Subject: 'Re: Frage' }, body: { mimeType: 'text/plain', body: { data: b64('Alter Text') } }, thread: 't-1', draftId: 'r-1', raw: ALT },
+});
+const DISPATCHER = Symbol.for('undici.globalDispatcher.1');
+
+/**
+ * Lokaler Server als Google: `schreiben(req, res, body, nr)` beantwortet die nr-te schreibende Anfrage an Gmail und gibt true
+ * zurück, sonst antwortet die Attrappe. fetch und node:https bleiben echt, nur die Verbindung geht auf 127.0.0.1.
+ */
+async function lokalesGoogle(t, schreiben = () => false, stand = mails()) {
+  const g = google({ mails: stand });
+  const geschrieben = [];
+  const srv = http.createServer(async (req, res) => {
+    const teile = [];
+    try { for await (const c of req) teile.push(c); } catch { return; }
+    const body = Buffer.concat(teile).toString('utf8');
+    const gmail = req.url.startsWith('/gmail/');
+    if (gmail && req.method !== 'GET') {
+      geschrieben.push({ weg: `${req.method} ${decodeURIComponent(req.url).split('/').slice(5).join('/')}`, body, headers: req.headers });
+      if (schreiben(req, res, body, geschrieben.length)) return;
+    }
+    const r = await g(`https://${gmail ? 'gmail' : 'oauth2'}.googleapis.com${req.url}`, { method: req.method, headers: { Authorization: req.headers.authorization }, body });
+    res.writeHead(r.status, { 'Content-Type': 'application/json' }).end(JSON.stringify(await r.json()));
+  });
+  await new Promise((ok) => { srv.listen(0, '127.0.0.1', ok); });
+  t.after(() => { srv.closeAllConnections(); srv.close(); });
+  const lokal = `http://127.0.0.1:${srv.address().port}`;
+  await fetch('data:,x'); // legt den Dispatcher an
+  const echt = globalThis[DISPATCHER];
+  assert.equal(typeof echt?.dispatch, 'function', 'Dispatcher von fetch gefunden (sonst ginge der Test ins Netz)');
+  globalThis[DISPATCHER] = { dispatch: (opt, handler) => echt.dispatch({ ...opt, origin: lokal }, handler) };
+  t.after(() => { globalThis[DISPATCHER] = echt; });
+  t.mock.method(https, 'request', (url, opt, cb) => http.request(lokal + new URL(url).pathname, opt, cb));
+  return { g, geschrieben, wege: () => geschrieben.map((x) => x.weg) };
+}
+
+/** Erste schreibende Anfrage mit `code` beantworten, eine zweite nähme die Attrappe an. */
+const erstMit = (code, ziel = (url) => url) => (req, res, body, nr) => {
+  if (nr > 1) return false;
+  res.writeHead(code, code === 421 ? {} : { Location: ziel(req.url) }).end();
+  return true;
+};
+/** Eigener Schlüssel je Aufruf: Der Token-Cache gilt je Schlüssel, jede Attrappe kennt nur ihre Tokens. */
+let nr = 0;
+const token = () => getDelegatedToken({ key: { ...SA_KEY, client_email: `once-${++nr}@p.iam.gserviceaccount.com` }, sub: BOX, scopes: ['https://www.googleapis.com/auth/gmail.compose'] });
+const neuerEntwurf = async (x = {}) => createCheckedDraft({ token: await token(), expectedMailbox: BOX, to: 'k@kunde.example', subject: 'S', text: 'T', ...x });
+const ersetzen = async (x = {}) => updateCheckedDraft({
+  token: await token(), expectedMailbox: BOX, messageId: 'alt1', previousRaw: ALT, to: 'k@kunde.example', subject: 'Re: Frage', text: 'Neu', reply: { threadId: 't-1', inReplyTo: '<m1@x>', references: '<m1@x>' }, ...x,
+});
+
+for (const code of [307, 308, 421]) {
+  test(`S566: access-mail draft, Gmail antwortet ${code}: POST drafts kommt genau einmal an, Exit 1, „NICHT wiederholen“`, async (t) => {
+    const s = await lokalesGoogle(t, erstMit(code));
+    const { env } = setup(t);
+    const r = await call(runMail, NEU, { env });
+    assert.deepEqual(s.wege(), ['POST drafts']);
+    assert.equal(r.code, 1, r.err);
+    assert.match(r.err, new RegExp(`API ${code}.*NICHT wiederholen`));
+    assert.equal(r.out, '');
+  });
+
+  test(`S566: access-mail draft --replace, Gmail antwortet ${code}: PUT drafts/<id> kommt genau einmal an, Exit 1, Sicherung bleibt`, async (t) => {
+    const s = await lokalesGoogle(t, erstMit(code));
+    const { env } = setup(t);
+    const r = await call(runMail, ['draft', '--from', 'hello', '--reply-to', 'm1', '--replace', 'alt1', '--body', 'Neu'], { env });
+    assert.deepEqual(s.wege(), ['PUT drafts/r-1'], r.err);
+    assert.equal(r.code, 1, r.err);
+    assert.match(r.err, new RegExp(`API ${code}.*NICHT wiederholen`));
+    assert.ok(r.json.ersetzt.sicherung);
+  });
+
+  test(`S566: updateCheckedDraft, Gmail antwortet ${code}: PUT drafts/<id> kommt genau einmal an, Ausgang unklar`, async (t) => {
+    const s = await lokalesGoogle(t, erstMit(code));
+    const e = await ersetzen().catch((x) => x);
+    assert.deepEqual(s.wege(), ['PUT drafts/r-1']);
+    assert.match(String(e?.message), new RegExp(`API ${code}; Entwurf evtl\\. ersetzt.*NICHT wiederholen`));
+    assert.equal(e.nichtsGeschrieben, undefined, 'nicht als „sicher nichts geändert“ melden');
+  });
+
+  test(`S566: gmailPost gibt ${code} nie als Antwort zurück (Aufrufer werten < 500 als „nicht angelegt“ und wiederholen)`, async (t) => {
+    const s = await lokalesGoogle(t, erstMit(code));
+    const at = await token();
+    await assert.rejects(gmailPost({ token: at, mailbox: BOX, path: 'drafts', body: { message: { raw: 'eA' } } }), (e) => e.status === code && e.cause?.code === `HTTP_${code}`);
+    assert.equal(s.geschrieben.length, 1);
+  });
+
+  test(`S566: Mail-Entwurfsdienst, Gmail antwortet ${code}: POST und PUT kommen je genau einmal an, access-mail Exit 1`, async (t) => {
+    for (const [argv, weg] of [[NEU, 'POST drafts'], [null, 'PUT drafts/r-1']]) {
+      await t.test(weg, async (t2) => {
+        const s = await lokalesGoogle(t2, erstMit(code));
+        const { env, dir } = setup(t2);
+        const key = { ...SA_KEY, client_email: `once-${++nr}@p.iam.gserviceaccount.com` };
+        const svc = createMailService({
+          config: validateServiceConfig({ domains: [DOM], blockedLabel: 'agent-no-read', requireLabel: true, blockSecurityContent: true }),
+          getToken: (sub, scope) => getDelegatedToken({ key, sub, scopes: [scope], viaMailService: false }),
+          audit: () => {},
+        });
+        const server = http.createServer((req, res) => svc.handle(req, res, { socket: 'sessions' }));
+        const sock = path.join(dir, 's.sock');
+        await new Promise((ok) => { server.listen(sock, ok); });
+        const vorher = process.env.ACCESS_MAIL_SERVICE;
+        process.env.ACCESS_MAIL_SERVICE = sock;
+        t2.after(() => {
+          if (vorher === undefined) delete process.env.ACCESS_MAIL_SERVICE; else process.env.ACCESS_MAIL_SERVICE = vorher;
+          server.closeAllConnections(); server.close();
+        });
+        if (argv) {
+          const r = await call(runMail, argv, { env });
+          assert.equal(r.code, 1, r.err);
+          assert.match(r.err, /NICHT wiederholen/);
+        } else await assert.rejects(ersetzen(), /evtl\. ersetzt.*NICHT wiederholen/);
+        assert.deepEqual(s.wege(), [weg]);
+      });
+    }
+  });
+}
+
+test('S566: Weiterleitung auf ein anderes Ziel: Entwurf und Token gehen nicht dorthin', async (t) => {
+  const s = await lokalesGoogle(t, erstMit(307, () => 'https://fremd.example/gmail/v1/users/x/drafts'));
+  await assert.rejects(neuerEntwurf(), /API 307; Entwurf evtl\. angelegt.*NICHT wiederholen/);
+  assert.deepEqual(s.wege(), ['POST drafts']);
+});
+
+test('S566: Erfolg wie vorher: Umlaute und ein Entwurf über 64 KB kommen vollständig an, bei POST und PUT', async (t) => {
+  const s = await lokalesGoogle(t);
+  const text = `Schöne Grüße aus Condom, 45 € für 0,7 l 🥃\r\n${'ä€🥃x'.repeat(60_000)}`;
+  const at = await token();
+  const r = await gmailPost({ token: at, mailbox: BOX, path: 'drafts', body: { message: { raw: b64(`Subject: x\r\n\r\n${text}`) }, pruefung: text } });
+  assert.equal(r.ok, true);
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).id, 'r-123');
+  const [a] = s.geschrieben;
+  assert.ok(a.body.length > 300_000);
+  assert.equal(JSON.parse(a.body).pruefung, text);
+  assert.equal(a.headers['content-type'], 'application/json');
+  assert.equal(a.headers.authorization, `Bearer ${at}`);
+  assert.equal(Number(a.headers['content-length']), Buffer.byteLength(a.body));
+
+  assert.equal((await ersetzen({ text })).draftId, 'r-1');
+  assert.deepEqual(s.wege(), ['POST drafts', 'PUT drafts/r-1']);
+  const mime = Buffer.from(JSON.parse(s.geschrieben[1].body).message.raw, 'base64url').toString('utf8');
+  const rumpf = Buffer.from(mime.slice(mime.indexOf('\r\n\r\n')), 'base64').toString('utf8');
+  assert.ok(rumpf.includes('ä€🥃x'.repeat(60_000)));
+});
+
+test('S566: große Antwort von Gmail wird ganz gelesen', async (t) => {
+  await lokalesGoogle(t, (req, res) => { res.writeHead(200).end(JSON.stringify({ fuell: 'ä'.repeat(200_000), id: 'r-9', message: { id: 'm9', threadId: 't9' } })); return true; });
+  assert.equal((await neuerEntwurf()).draftId, 'r-9');
+});
+
+test('S566: 4xx, 5xx, Abbruch und Zeitüberschreitung melden wie vorher, je eine Anfrage', async (t) => {
+  const absage = (code, message) => (req, res) => { res.writeHead(code, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: { code, message } })); return true; };
+  const faelle = {
+    400: [absage(400, 'Invalid draft'), /Gmail-Entwurf: API 400: Invalid draft$/],
+    403: [absage(403, 'Delegation denied'), /Gmail-Entwurf: API 403: Delegation denied$/],
+    500: [absage(500, 'x'), /API 500; Entwurf evtl\. angelegt.*NICHT wiederholen/],
+    'HTML statt JSON': [(req, res) => { res.writeHead(200).end('<html>'); return true; }, /Antwort ohne Entwurfs-ID.*NICHT wiederholen/],
+    'Verbindung weg': [(req, res) => { res.destroy(); return true; }, /Verbindung abgebrochen \((UND_ERR_SOCKET|ECONNRESET)\).*NICHT wiederholen/],
+    'Antwort bricht ab': [(req, res) => { res.writeHead(200, { 'Content-Length': 100 }); res.write('{'); setImmediate(() => res.destroy()); return true; }, /NICHT wiederholen/],
+  };
+  for (const [name, [tu, soll]] of Object.entries(faelle)) {
+    await t.test(name, async (t2) => {
+      const s = await lokalesGoogle(t2, tu);
+      await assert.rejects(neuerEntwurf(), soll);
+      assert.deepEqual(s.wege(), ['POST drafts']);
+    });
+  }
+  await t.test('Zeitüberschreitung', async (t2) => {
+    const s = await lokalesGoogle(t2, () => true); // antwortet nie
+    const at = await token();
+    await assert.rejects(gmailPost({ token: at, mailbox: BOX, path: 'drafts', body: {}, timeoutMs: 300 }), (e) => e.name === 'TimeoutError' && !e.cause);
+    assert.equal(s.geschrieben.length, 1);
+  });
+});
+
+test('S566: eigener fetchImpl bleibt der Transport, mit redirect: manual; 307 und 421 sind auch dort ein Fehler', async () => {
+  for (const code of [307, 421]) {
+    const rufe = [];
+    const fetchImpl = async (url, init) => { rufe.push(init); return { ok: false, status: code, json: async () => ({}) }; };
+    await assert.rejects(gmailPost({ token: 'T', path: 'drafts', body: {}, fetchImpl }), (e) => e.status === code);
+    assert.deepEqual(rufe.map((i) => [i.method, i.redirect]), [['POST', 'manual']]);
+  }
+});

@@ -458,9 +458,9 @@ access-mail draft --from <postfach> --reply-to <mail-id> (--body … | --body-fi
   Absender“ nach dem Lesen der Ausgangsmail) fällt, bevor `drafts.create` bzw. `drafts.update` läuft; 1 = alles andere.
   `run()` merkt sich direkt vor dem Absenden, dass geschrieben wird (`watchDraftWrites` in `src/gmail.js`, auch über den
   Mail-Entwurfsdienst). Danach ist **jeder** Fehler Exit 1 mit „NICHT wiederholen“ und ohne Aufrufhilfe, egal was ihn
-  wirft (S361), auch bei 4xx (Google hat abgelehnt, der Grund steht dahinter) und wenn beim Ersetzen die Gegenprobe nicht
-  besteht. Exit 1 heißt nie „sicher nichts angelegt“; Abnehmer werten es als „evtl. angelegt“ (Ausnahme: `abweichungen` in der
-  Ausgabe, dann ist nichts geändert). Eine neue Prüfung gehört trotzdem vor `createCheckedDraft` bzw. `updateCheckedDraft`:
+  wirft (S361), auch bei 4xx (Gmail oder der Dienst hat abgelehnt, der Grund steht dahinter) und wenn beim Ersetzen die Gegenprobe nicht
+  besteht. Exit 1 heißt nie „sicher nichts angelegt“; Abnehmer werten es als „evtl. angelegt“ (Ausnahme: `abweichungen` als Feld
+  der JSON-Ausgabe, dann ist nichts geändert). Eine neue Prüfung gehört trotzdem vor `createCheckedDraft` bzw. `updateCheckedDraft`:
   Dahinter hält der Merker nur den Exit-Code des Befehls richtig, die Bibliothek `draftMail` würfe weiter `usage`.
   `test/access-mail.test.mjs` hält das fest: Tests „S360: …“ am Verhalten und an der Reihenfolge im Code, Tests „S361: …“
   mit Fehlern aus Helfern nach dem Absenden. Der Strukturtest aus S360 sieht nur den Code direkt hinter dem Aufruf, nicht

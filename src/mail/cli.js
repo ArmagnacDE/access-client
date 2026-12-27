@@ -181,15 +181,23 @@ const COMMANDS = {
   'draft-delete': { values: ['from'], multi: ['draft', 'message'], flags: ['delete', 'help'] },
 };
 
+const ERR_MAX = 2000; // mehr als bei access-read: Die Meldung nennt evtl. mehrere Dateinamen, IDs und den Pfad der Sicherung
+const errorText = (t) => redact(String(t)).slice(0, ERR_MAX);
+const AFTER_WRITE = 'Fehler, nachdem der Entwurf an Gmail abgesendet war; NICHT wiederholen, erst im Postfach nachsehen. Grund: ';
+/** „nichts angelegt/geändert“ aus dem Text eines Helfers nehmen: Nach dem Absenden stimmt es nicht mehr. */
+const withoutClaim = (t) => String(t).replace(/[;,]?\s*nichts (?:angelegt|geändert)/gi, '');
 /**
- * Fehler von draft nach dem Absenden (S361), egal woher: Der Entwurf kann geschrieben sein. „NICHT wiederholen“ steht
- * vorn, damit die Kürzung es nicht trifft. DraftExistsError und ReplaceMismatchError behaupten „nichts angelegt“ bzw.
- * „nichts geändert“; das stimmt hier nicht mehr, darum nur ihr Name.
+ * Zeile für stderr zu einem Fehler von draft nach dem Absenden (S361), egal woher: Der Entwurf kann geschrieben sein.
+ * Geprüft wird der fertige Text, damit Kürzung und Schwärzung „NICHT wiederholen“ nicht treffen. DraftExistsError und
+ * ReplaceMismatchError sagen nur „nichts geschrieben“, darum bleibt von ihnen der Name. Hat Gmail abgelehnt
+ * (nichtsGeschrieben), stimmt „nichts geändert“ und bleibt stehen.
  */
-function afterWriteMessage(e) {
-  if (e instanceof ReplaceUnverifiedError) return e.message;
-  const grund = e instanceof DraftExistsError || e instanceof ReplaceMismatchError ? e.name : String(e?.message ?? e);
-  return `Fehler, nachdem der Entwurf an Gmail abgesendet war; NICHT wiederholen, erst im Postfach nachsehen. Grund: ${grund}`;
+function afterWriteText(e) {
+  let grund = String(e?.message ?? e);
+  if (e instanceof DraftExistsError || e instanceof ReplaceMismatchError) grund = e.name;
+  else if (!e?.nichtsGeschrieben) grund = withoutClaim(grund);
+  const text = errorText(grund);
+  return text.includes('NICHT wiederholen') ? text : errorText(AFTER_WRITE + grund);
 }
 
 /**
@@ -225,8 +233,7 @@ export async function run(argv, deps = {}) {
     out.write(`${JSON.stringify({ hinweis: r.ersetzt ? HINWEIS_REPLACED : HINWEIS, ...r }, null, 2)}\n`);
     return 0;
   } catch (e) {
-    // mehr als bei access-read: Die Meldung nennt evtl. mehrere Dateinamen, IDs und den Pfad der Sicherung
-    err.write(`access-mail: ${redact(abgesendet ? afterWriteMessage(e) : String(e?.message ?? e)).slice(0, 2000)}\n`);
+    err.write(`access-mail: ${abgesendet ? afterWriteText(e) : errorText(e?.message ?? e)}\n`);
     if (abgesendet && !(e instanceof ReplaceUnverifiedError)) return 1;
     if (e instanceof DraftExistsError) {
       out.write(`${JSON.stringify({ hinweis: HINWEIS_EXISTS, angelegt: false, postfach: e.postfach, verlauf: e.verlauf, vorhandeneEntwuerfe: e.entwuerfe }, null, 2)}\n`);
@@ -234,6 +241,7 @@ export async function run(argv, deps = {}) {
     }
     if (e instanceof ReplaceMismatchError || e instanceof ReplaceUnverifiedError) {
       const { name, ...angaben } = e;
+      if (angaben.gegenprobe?.fehler) angaben.gegenprobe = { ...angaben.gegenprobe, fehler: withoutClaim(angaben.gegenprobe.fehler) };
       out.write(`${JSON.stringify({ hinweis: name === 'ReplaceMismatchError' ? HINWEIS_MISMATCH : HINWEIS_UNVERIFIED, ...angaben }, null, 2)}\n`);
       return 1;
     }

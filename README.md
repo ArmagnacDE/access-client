@@ -585,9 +585,11 @@ Einstellungen, watch, Batch und Upload gibt es dort nicht, auch nicht auf wörtl
 - **Dienst bekommt keine ganze Antwort von Gmail (S573):** Bricht die Verbindung ab, antwortet er mit 502 („Verbindung zu Gmail
   abgebrochen“), nach der Zeitgrenze mit 504 („Gmail antwortet nicht rechtzeitig“), beim Schreiben mit „Entwurf evtl. angelegt
   (ersetzt, gelöscht), nicht wiederholen“, beim Lesen mit „nichts gelesen“; feste Texte, der Grund im Einzelnen fehlt.
-  `access-mail` meldet dann „API 502“ bzw. „API 504; Entwurf evtl. …, NICHT wiederholen“, Exit 1. Client und Dienst haben dieselbe Zeitgrenze
-  (Schreiben 30 s, Lesen 20 s) und der Client zählt früher los: Meist bricht er zuerst ab („Verbindung abgebrochen“, ebenso Exit 1
-  und „NICHT wiederholen“), dann steht 504 nur im Protokoll. Ein Fehler beim Token-Abruf bleibt 500 „interner Fehler“.
+  War die Schreibanfrage schon abgesendet, meldet `access-mail` „API 502“ bzw. „API 504; Entwurf evtl. …, NICHT wiederholen“ mit
+  Exit 1 (`draft-delete` liest vorher nach: Exit 0, wenn der Entwurf nachweislich weg ist). Scheitert nur das Lesen davor, ist nichts
+  geschrieben und es gelten die normalen Exit-Codes, bei `draft-delete` Exit 4, solange keiner gelöscht ist. Beim Schreiben haben Client und Dienst dieselbe
+  Zeitgrenze (30 s) und der Client zählt früher los: Meist bricht er zuerst ab („Verbindung abgebrochen …, NICHT wiederholen“, gleiche
+  Exit-Codes), dann steht 504 nur im Protokoll. Ein Fehler beim Token-Abruf bleibt 500 „interner Fehler“.
 - **Node-Version:** Die Unit startet `/usr/bin/node`, das Paket `nodejs` von Ubuntu 26.04 (Stand 27.12.2026: 22.22.1), nicht das
   Node 24 der Agenten. Der CI-Job `service-node` nimmt dasselbe Paket. Vor einem Wechsel auf eine andere Node-Version oder
   Ubuntu-Ausgabe zuerst `.github/workflows/test.yml` anpassen und grün sehen.

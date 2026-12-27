@@ -3,6 +3,7 @@
 // Ohne Netz, alle Daten erfunden.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
 import path from 'node:path';
@@ -369,6 +370,13 @@ test('S573: deleteCheckedDraft, 403 mit Fehler-JSON bleibt sicher „nichts gel�
   await assert.rejects(loeschen(), (e) => /nichts gelöscht$/.test(e.message) && e.nichtsGeschrieben === true);
 });
 
+test('S573 (Codex B3): Zeitgrenze beim Löschen ohne Dienst: Meldung wie bisher, Ausgang unklar', async (t) => {
+  const s = await lokalesGoogle(t, () => true);
+  kurzeZeitgrenze(t);
+  await assert.rejects(loeschen(), /Verbindung abgebrochen \(ABORT_ERR\); Entwurf evtl\. gelöscht.*NICHT wiederholen/);
+  assert.deepEqual(s.wege(), ['DELETE drafts/r-1']);
+});
+
 for (const [name, [tu, code, grund]] of Object.entries(ABBRUCH)) {
   test(`S573: Dienst, ${name}: ${code} mit festem Text, genau eine Anfrage`, async (t) => {
     const raw = b64('Subject: Vertraulich\r\n\r\nGeheimer Text');
@@ -419,17 +427,33 @@ for (const [name, [tu, code, grund]] of Object.entries(ABBRUCH)) {
       await assert.rejects(loeschen(), (e) => new RegExp(`API ${code}; Entwurf evtl\\. gelöscht.*NICHT wiederholen`).test(e.message) && !('nichtsGeschrieben' in e));
       assert.deepEqual(s.wege(), ['DELETE drafts/r-1']);
     });
+    await t.test('draft-delete: unklar, Sicherung bleibt', async (t2) => {
+      const s = await lokalesGoogle(t2, tu);
+      kurzeZeitgrenze(t2, 2);
+      const { env } = await dienst(t2);
+      const abdruck = createHash('sha256').update(Buffer.from(ALT, 'base64url')).digest('hex').slice(0, 12);
+      const r = await call(runMail, ['draft-delete', '--from', BOX, '--draft', `r-1@alt1.${abdruck}`, '--delete'], { env });
+      assert.equal(r.code, 1, r.err);
+      assert.deepEqual(r.json.entwuerfe.map((e) => e.status), ['unklar']);
+      assert.match(r.json.entwuerfe[0].grund, new RegExp(`API ${code}; Entwurf evtl\\. gelöscht.*NICHT wiederholen`));
+      assert.ok(r.json.entwuerfe[0].sicherung);
+      assert.deepEqual(s.wege(), ['DELETE drafts/r-1']);
+    });
   });
 }
 
 test('S573: Dienst, Abbruch und Zeitgrenze beim Lesen: 502 bzw. 504 mit festem Text, auch mitten in der Antwort', async (t) => {
   const weg = Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect 10.9.8.7'), { code: 'ECONNREFUSED' }) });
   const zeit = new DOMException('The operation was aborted due to timeout', 'TimeoutError');
-  const mitten = (e) => async () => ({ ok: true, status: 200, json: async () => { throw e; } });
+  const ohneAufbau = Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('Connect Timeout Error'), { name: 'ConnectTimeoutError', code: 'UND_ERR_CONNECT_TIMEOUT' }) });
+  const vomSystem = Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect ETIMEDOUT 10.9.8.7'), { code: 'ETIMEDOUT' }) });
+  const mitten = (e, status = 200) => async () => ({ ok: status < 400, status, json: async () => { throw e; } });
   const wirft = (e) => async () => { throw e; };
   for (const [fetchImpl, code, grund] of [
     [wirft(weg), 502, 'Verbindung zu Gmail abgebrochen'], [mitten(weg), 502, 'Verbindung zu Gmail abgebrochen'],
     [wirft(zeit), 504, 'Gmail antwortet nicht rechtzeitig'], [mitten(zeit), 504, 'Gmail antwortet nicht rechtzeitig'],
+    [mitten(weg, 503), 502, 'Verbindung zu Gmail abgebrochen'], [mitten(zeit, 503), 504, 'Gmail antwortet nicht rechtzeitig'], // Codex B1
+    [wirft(ohneAufbau), 504, 'Gmail antwortet nicht rechtzeitig'], [wirft(vomSystem), 504, 'Gmail antwortet nicht rechtzeitig'], // Codex B2
   ]) {
     for (const pfad of ['profile', 'drafts']) {
       await t.test(`${pfad} ${code}`, async (t2) => {

@@ -111,8 +111,10 @@ export const isUnclearStatus = (status) => (status >= 300 && status < 400) || st
  */
 export function networkFailure(e) {
   if (e instanceof GmailReadError) return e.network;
-  if ([e?.name, e?.cause?.name].some((n) => n === 'TimeoutError' || n === 'AbortError')) return 'timeout';
-  return [e?.code, e?.cause?.code].some((c) => typeof c === 'string') ? 'connection' : null;
+  const codes = [e?.code, e?.cause?.code].filter((c) => typeof c === 'string');
+  // ETIMEDOUT meldet das System, UND_ERR_…_TIMEOUT Nodes fetch (eigene Grenze, etwa 10 s für den Verbindungsaufbau)
+  if ([e?.name, e?.cause?.name].some((n) => n === 'TimeoutError' || n === 'AbortError') || codes.some((c) => /^(ETIMEDOUT|UND_ERR_\w+_TIMEOUT)$/.test(c))) return 'timeout';
+  return codes.length ? 'connection' : null;
 }
 
 /**
@@ -185,21 +187,15 @@ async function sendDraftOnce(url, { method, headers, signal, body }) {
   }
 }
 
-async function gmailDeleteDraft({ token, mailbox, draftId, deleteImpl, timeoutMs = 30_000 }) {
+function gmailDeleteDraft({ token, mailbox, draftId, deleteImpl, signal = AbortSignal.timeout(30_000) }) {
   if (!token) throw new Error('Gmail: kein Zugangstoken');
   if (typeof draftId !== 'string' || !DRAFT_ID_RE.test(draftId)) throw new Error('Gmail: Entwurfs-ID ungültig');
   const path = `drafts/${draftId}`;
   assertNoSend(path);
   assertNoSend(mailbox);
-  const signal = AbortSignal.timeout(timeoutMs);
-  try {
-    return await (isServiceToken(token) ? mailServiceFetch : deleteImpl)(`${GMAIL_USERS}${encodeURIComponent(mailbox)}/${path}`, {
-      method: 'DELETE', headers: { Authorization: `Bearer ${token}` }, signal,
-    });
-  } catch (e) {
-    // Mitten in der Antwort meldet node:http die Zeitgrenze als ECONNRESET (S573)
-    throw signal.aborted ? signal.reason : e;
-  }
+  return (isServiceToken(token) ? mailServiceFetch : deleteImpl)(`${GMAIL_USERS}${encodeURIComponent(mailbox)}/${path}`, {
+    method: 'DELETE', headers: { Authorization: `Bearer ${token}` }, signal,
+  });
 }
 
 // RFC 2047 encode a header value only if it contains non-ASCII.
@@ -651,9 +647,15 @@ export async function serviceDraftsGet({ token, labelToken = token, mailbox, dra
   }
   return j;
 }
-/** Genau ein drafts.delete (eine Anfrage, keine Weiterleitung); Antwort roh wie bei deleteCheckedDraft. */
-export function serviceDraftDelete({ token, mailbox, draftId, deleteImpl = requestOnce }) {
-  return gmailDeleteDraft({ token, mailbox, draftId, deleteImpl });
+/**
+ * Genau ein drafts.delete (eine Anfrage, keine Weiterleitung); Antwort roh wie bei deleteCheckedDraft. Nach der Zeitgrenze
+ * wirft es immer deren Fehler: Mitten in der Antwort meldet node:http sie sonst als ECONNRESET (S573).
+ */
+export async function serviceDraftDelete({ token, mailbox, draftId, deleteImpl = requestOnce }) {
+  const signal = AbortSignal.timeout(30_000);
+  try {
+    return await gmailDeleteDraft({ token, mailbox, draftId, deleteImpl, signal });
+  } catch (e) { throw signal.aborted ? signal.reason : e; }
 }
 
 export const GMAIL_READONLY = 'https://www.googleapis.com/auth/gmail.readonly';
@@ -1000,7 +1002,7 @@ async function rawGet({ token, mailbox, path, params = {}, fetchImpl = fetch, ti
     const ms = isServiceToken(token) && json?.error?.mailService && typeof json.error.mailService === 'object' ? json.error.mailService : null;
     if (ms?.blocked === true) throw new GmailBlockedError(`Gmail: ${msg}`);
     const code = ms && [GMAIL_PATH_NOT_ALLOWED, GMAIL_PARAM_NOT_ALLOWED, GMAIL_HISTORY_INVALID].includes(ms.code) ? ms.code : null;
-    throw new GmailReadError(`Gmail API ${res.status}: ${msg}`, { status: res.status, scope: scope || ms?.scope === true, code, notFound: isNotFound(json, res.status) });
+    throw new GmailReadError(`Gmail API ${res.status}: ${msg}`, { status: res.status, scope: scope || ms?.scope === true, code, notFound: isNotFound(json, res.status), network });
   }
   if (bodyError || !json || typeof json !== 'object' || Array.isArray(json)) {
     throw new GmailReadError(`Gmail-Antwort unvollständig (${bodyError ?? 'kein Objekt'})`, { status: res.status, network });

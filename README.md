@@ -83,8 +83,9 @@ export * from 'access-client/gmail';
 - **Anlegen und Ändern ist genau eine Anfrage (S566):** `gmailPost` schreibt über `node:https` statt über `fetch`, auch im
   Mail-Entwurfsdienst, weil `fetch` einer 307/308 folgt und bei 421 von selbst wiederholt, jeweils mit dem ganzen Entwurf.
   Antwortet Gmail mit 3xx oder 421, wirft `gmailPost` (`status` am Fehler), der Ausgang ist unklar. Die Antwort hat nur `ok`,
-  `status` und `json()`. Ein eigener `fetchImpl` bleibt der Transport (so ersetzen ihn Tests): Weiterleitungen sind dort aus
-  (`redirect: 'manual'`), die Wiederholung bei 421 lässt sich nicht abschalten, wenn er selbst `fetch` ruft. Auch ein
+  `status` und `json()`. Dass der Transport `node:https` ist, hängt an der Erkennung von Nodes eigenem `fetch` (am Quelltext); die
+  CI prüft das mit Node 22, 24 und dem Node-Paket von Ubuntu 26.04, mit dem der Dienst läuft (S569). Ein eigener
+  `fetchImpl` bleibt der Transport (so ersetzen ihn Tests): Weiterleitungen sind dort aus (`redirect: 'manual'`), die Wiederholung bei 421 lässt sich nicht abschalten, wenn er selbst `fetch` ruft. Auch ein
   ersetztes globales `fetch` bleibt der Transport, egal ob vor oder nach dem Laden ersetzt.
 - **Entwurf ersetzen (ab v1.14.0):** `updateCheckedDraft({ …wie oben, messageId, previousRaw, reply: { threadId, … } })`
   ändert genau den Entwurf mit dieser Nachrichten-ID in diesem Verlauf (PUT `drafts/<id>`), mit denselben Prüfungen und
@@ -566,7 +567,7 @@ Einstellungen, watch, Batch und Upload gibt es dort nicht, auch nicht auf wörtl
   (`draft-deletes.json`, unlesbar heißt: nichts gelöscht). Nur Postfächer der konfigurierten Domains, nie `me`. Token je Anfrage mit genau
   einem Scope (Lesen `gmail.readonly`, Entwürfe `gmail.compose`); der Authorization-Kopf des Aufrufers zählt nicht.
 - **Protokoll:** je Anfrage eine JSON-Zeile auf stdout (journald): Zeit, Socket, Aufrufer, Methode, Weg (IDs als
-  `<id>`), Postfach, Status, Dauer. Kein Inhalt, kein Suchtext, keine Empfänger.
+  `<id>`), Postfach, Status, Dauer; bei 3xx oder 421 von Gmail dazu `gmailStatus`. Kein Inhalt, kein Suchtext, keine Empfänger.
 - **Start** (`src/mail-service/main.js`): Sockets per systemd-Socket-Aktivierung (je Aufrufergruppe eine `.socket`-Unit
   mit `FileDescriptorName=`, `SocketGroup=`, `SocketMode=0660`); Schlüssel nur aus `$CREDENTIALS_DIRECTORY`
   (`LoadCredential=`): `sa-key` oder `op-token` plus `MAIL_SERVICE_KEY_OP=<tresor>/<eintrag>` (Dokument, gelesen beim
@@ -576,6 +577,14 @@ Einstellungen, watch, Batch und Upload gibt es dort nicht, auch nicht auf wörtl
   Units und Einrichtung: Repo Unraid, Ordner `mail-draft-service/`.
 - **Fehler** kommen in Gmails Form zurück, dazu was der Dienst geprüft hat (`error.mailService`: `blocked`, `code`,
   `scope`); der Client macht daraus wieder `GmailBlockedError` bzw. `notFound` wie ohne Dienst.
+- **Gmail antwortet dem Dienst mit 3xx oder 421 (S569):** Der Dienst antwortet mit 502 und nennt den Status in der Meldung und in
+  `error.mailService.gmailStatus`, nie Gmails Text, Zieladresse, Token oder Mailinhalt. Beim Schreiben ist der Ausgang unklar:
+  `access-mail` meldet „API 502 (Gmail antwortete dem Mail-Entwurfsdienst mit 307); Entwurf evtl. angelegt …, NICHT
+  wiederholen“, Exit 1. Beim Lesen folgt `fetch` einer Weiterleitung und
+  wiederholt bei 421 selbst (dort harmlos): 502 kommt nur, wenn auch die letzte Antwort 3xx oder 421 ist.
+- **Node-Version:** Die Unit startet `/usr/bin/node`, das Paket `nodejs` von Ubuntu 26.04 (Stand 27.12.2026: 22.22.1), nicht das
+  Node 24 der Agenten. Der CI-Job `service-node` nimmt dasselbe Paket. Vor einem Wechsel auf eine andere Node-Version oder
+  Ubuntu-Ausgabe zuerst `.github/workflows/test.yml` anpassen und grün sehen.
 - **Nicht über den Dienst:** `mail-guard` (liest Filter, Weiterleitungen und Delegierungen; bricht mit
   `ACCESS_MAIL_SERVICE` vor jeder Anfrage ab), `createDraft` (Postfach `me`), `gmail-setup` und
   `scripts/security-label.mjs` (Filter, Labels, Einstellungen) bekommen dort 403; sie laufen nur noch dort, wo der Schlüssel liegt (Einrichtung, Unraid `mail-draft-service/README.md`).
@@ -594,6 +603,8 @@ Einstellungen, watch, Batch und Upload gibt es dort nicht, auch nicht auf wörtl
   `CODE_MAIL_SENDERS` exportiert das Paket nicht mehr (die Hülle des Aufrufers tut es); neu `SEND_BLOCKED_DEFAULT`,
   `gmailGuardConfig()`.
 - `gmail`: `readPortalCodeMails` verlangt `codeMailSenders` als Pflichtparameter.
+- neu (nach v1.18.0) Mail-Entwurfsdienst: 3xx und 421 von Gmail als 502 mit dem Status statt „interner Fehler“, beim Löschen statt
+  der rohen Antwort; `access-mail` nennt den Status (S569)
 - neu (v1.18.0) `access-mail draft`: nach dem Absenden immer Exit 1 mit „NICHT wiederholen“, Exit 2 und 3 nur davor (S361);
   Entwürfe gehen mit genau einer Anfrage raus, auch bei 307, 308 und 421 (S566)
 - neu (v1.17.0) Mail-Entwurfsdienst `mail-draft-service` und Client `access-client/mail-service` (S560); `getDelegatedToken` mit `ACCESS_MAIL_SERVICE` für Gmail-Scopes nur noch Platzhalter (abschaltbar nur im Dienst: `viaMailService: false`); neu `serviceDraftsGet`, `serviceDraftDelete` in `gmail` (nur für den Dienst).

@@ -102,6 +102,9 @@ export const watchDraftWrites = (onWrite, fn) => draftWrites.run(onWrite, fn);
 // ändert Node ihn, werden die Tests in test/draft-send-once.test.mjs rot.
 const isNodeFetch = (f) => typeof f === 'function' && Function.prototype.toString.call(f).includes('internal/deps/undici');
 
+/** Weiterleitung und 421 belegen nicht, dass nichts geschrieben ist (S566): Ausgang unklar. */
+export const isUnclearStatus = (status) => (status >= 300 && status < 400) || status === 421;
+
 /**
  * Die gemeinsame Hülle für schreibende Gmail-Aufrufe (createDraft, createCheckedDraft; updateCheckedDraft mit PUT
  * drafts/<id>).
@@ -129,7 +132,7 @@ export async function gmailPost({ token, mailbox = 'me', path, body, method = 'P
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(timeoutMs),
   });
-  if ((res.status >= 300 && res.status < 400) || res.status === 421) {
+  if (isUnclearStatus(res.status)) {
     throw Object.assign(new Error(`Gmail: API ${res.status}, Ausgang unklar`, { cause: { code: `HTTP_${res.status}` } }), { status: res.status });
   }
   return res;
@@ -320,6 +323,11 @@ export async function createDraft(to, subject, htmlBody, cc, { token, fetchImpl 
   return json.id; // draft id
 }
 
+/** „API <status>“; bei 502 des Mail-Entwurfsdienstes dazu, womit Gmail ihm geantwortet hat (S569). Nur die Zahl, kein fremder Text. */
+const apiReason = (token, status, json) => {
+  const g = status === 502 && isServiceToken(token) ? json?.error?.mailService?.gmailStatus : null;
+  return `API ${status}${Number.isInteger(g) ? ` (Gmail antwortete dem Mail-Entwurfsdienst mit ${g})` : ''}`;
+};
 /** Warum gmailPost geworfen hat, für „Entwurf evtl. …“: Antwort ohne Aussage (3xx, 421) oder Netzfehler. */
 const abortReason = (e) => (e?.status ? `API ${e.status}` : `Verbindung abgebrochen (${e?.cause?.code ?? e?.name ?? 'Fehler'})`);
 
@@ -373,7 +381,7 @@ export async function createCheckedDraft({ token, expectedMailbox, to, subject, 
     throw new Error(`Gmail-Entwurf: ${abortReason(e)}; Entwurf evtl. angelegt, im Postfach prüfen, NICHT wiederholen`);
   }
   const json = await res.json().catch(() => ({}));
-  if (res.status >= 500) throw new Error(`Gmail-Entwurf: API ${res.status}; Entwurf evtl. angelegt, im Postfach prüfen, NICHT wiederholen`);
+  if (res.status >= 500) throw new Error(`Gmail-Entwurf: ${apiReason(token, res.status, json)}; Entwurf evtl. angelegt, im Postfach prüfen, NICHT wiederholen`);
   if (!res.ok) throw new Error(`Gmail-Entwurf: API ${res.status}: ${String(json?.error?.message ?? '').slice(0, 200)}`);
   if (typeof json?.id !== 'string') throw new Error('Gmail-Entwurf: Antwort ohne Entwurfs-ID; im Postfach prüfen, NICHT wiederholen');
   return { draftId: json.id, messageId: json.message?.id ?? null, threadId: json.message?.threadId ?? null, mailbox: want };
@@ -482,7 +490,7 @@ export async function updateCheckedDraft({ token, expectedMailbox, messageId, pr
     throw new Error(`Gmail-Entwurf: ${abortReason(e)}; Entwurf evtl. ersetzt, im Postfach prüfen, NICHT wiederholen`);
   }
   const json = await res.json().catch(() => ({}));
-  if (res.status >= 500) throw new Error(`Gmail-Entwurf: API ${res.status}; Entwurf evtl. ersetzt, im Postfach prüfen, NICHT wiederholen`);
+  if (res.status >= 500) throw new Error(`Gmail-Entwurf: ${apiReason(token, res.status, json)}; Entwurf evtl. ersetzt, im Postfach prüfen, NICHT wiederholen`);
   if (!res.ok) throw Object.assign(new Error(`Gmail-Entwurf: API ${res.status}: ${String(json?.error?.message ?? '').slice(0, 200)}; nichts geändert`), { nichtsGeschrieben: true });
   const neu = json?.message;
   if (json?.id !== draftId || !GMAIL_ID_RE.test(String(neu?.id ?? '')) || (allein ? typeof neu.threadId !== 'string' || !GMAIL_ID_RE.test(neu.threadId) : neu.threadId !== threadId)) {
@@ -569,7 +577,7 @@ export async function deleteCheckedDraft({ token, expectedMailbox, draftId, mess
   if (res.ok) return { draftId, mailbox: want };
   const json = await res.json().catch(() => null);
   // Nur eine Absage, die erkennbar von Gmail kommt, belegt „nichts gelöscht“; Weiterleitung, 421 oder eine HTML-Seite nicht
-  if (res.status < 400 || res.status >= 500 || !isGmailError(json, res.status)) throw unklar(`API ${res.status}`);
+  if (res.status < 400 || res.status >= 500 || !isGmailError(json, res.status)) throw unklar(apiReason(token, res.status, json));
   throw Object.assign(new Error(`Gmail-Entwurf: API ${res.status}: ${json.error.message.slice(0, 200)}; nichts gelöscht`), { nichtsGeschrieben: true });
 }
 

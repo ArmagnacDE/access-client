@@ -12,12 +12,12 @@
 // Den Token holt der Dienst je Anfrage mit genau dem Scope, den der Weg braucht (Lesen gmail.readonly, Entwürfe
 // gmail.compose). Den Authorization-Kopf des Aufrufers beachtet er nicht.
 // Jede Anfrage steht im Protokoll (eine JSON-Zeile): Zeit, Socket, Aufrufer laut X-Caller (nicht geprüft), Methode,
-// Weg, Postfach, Status, Dauer. Kein Inhalt, kein Suchtext, keine Empfänger.
+// Weg, Postfach, Status, Dauer, bei unklarer Antwort von Gmail (3xx, 421) deren Status. Kein Inhalt, kein Suchtext, keine Empfänger.
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { URL } from 'node:url';
-import { GmailBlockedError, GmailReadError, assertBalancedQuery, assertNoSend, checkServiceDraftsGet, gmailGet, historyParams, gmailPost, serviceDraftDelete, serviceDraftsGet, GMAIL_COMPOSE, GMAIL_READONLY, GmailSendBlockedError } from '../gmail.js';
+import { GmailBlockedError, GmailReadError, assertBalancedQuery, assertNoSend, checkServiceDraftsGet, gmailGet, historyParams, gmailPost, isUnclearStatus, serviceDraftDelete, serviceDraftsGet, GMAIL_COMPOSE, GMAIL_READONLY, GmailSendBlockedError } from '../gmail.js';
 
 const LABEL_RE = /^[a-z0-9-]{3,40}$/;
 const DOMAIN_RE = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/;
@@ -58,7 +58,19 @@ export function validateServiceConfig(c) {
 }
 
 class Absage extends Error {
-  constructor(status, message) { super(message); this.status = status; }
+  constructor(status, message, gmailStatus = null) { super(message); this.status = status; this.gmailStatus = gmailStatus; }
+}
+
+/**
+ * Aufruf an Gmail: 3xx und 421 werden 502 mit dem Status und fester Meldung (S569), nie Gmails Text oder Zieladresse. Nur um
+ * Gmail-Aufrufe legen, nicht um den Token-Abruf: Dessen Fehler sagt nichts über den Entwurf.
+ */
+async function vonGmail(aufruf, folge) {
+  const pruefen = (s) => { if (isUnclearStatus(s)) throw new Absage(502, `Gmail antwortet ${s}; ${folge}`, s); };
+  let r;
+  try { r = await aufruf; } catch (e) { pruefen(e?.status); throw e; }
+  pruefen(r?.status);
+  return r;
 }
 
 /** Postfach aus dem Pfad: eine Adresse in den Domains der Konfiguration, nie „me“. */
@@ -154,7 +166,7 @@ const send = (res, status, body) => {
 };
 /**
  * Fehler in Gmails Form ({ error: { code, message } }), dazu was der Dienst geprüft hat (Codex S560 B2): notFound als
- * Gmails eigenes NOT_FOUND (nur wenn Gmail es so gemeldet hat), blocked, code und scope in error.mailService.
+ * Gmails eigenes NOT_FOUND (nur wenn Gmail es so gemeldet hat), blocked, code, scope und gmailStatus (S569) in error.mailService.
  */
 const fehlerRumpf = (status, message, e = null) => ({
   error: {
@@ -164,6 +176,7 @@ const fehlerRumpf = (status, message, e = null) => ({
       ...(e instanceof GmailBlockedError || e?.blocked === true ? { blocked: true } : {}),
       ...(typeof e?.code === 'string' && /^GMAIL_[A-Z_]+$/.test(e.code) ? { code: e.code } : {}),
       ...(e?.scope === true ? { scope: true } : {}),
+      ...(e instanceof Absage && e.gmailStatus ? { gmailStatus: e.gmailStatus } : {}),
     },
   },
 });
@@ -203,7 +216,7 @@ export function createMailService({ config, getToken, fetchImpl = fetch, deleteI
         try { historyParams(params); } catch (e) { throw new Absage(400, e.message); }
       }
       const token = await getToken(info.mailbox, GMAIL_READONLY);
-      return { status: 200, body: await gmailGet({ token, mailbox: info.mailbox, path: rest, params, fetchImpl }) };
+      return { status: 200, body: await vonGmail(gmailGet({ token, mailbox: info.mailbox, path: rest, params, fetchImpl }), 'nichts gelesen') };
     }
     const d = DRAFT_ROUTE.exec(rest);
     if (!d) throw new Absage(403, `${method} ${info.route} gibt es hier nicht (nur Lesen und Entwürfe)`);
@@ -213,7 +226,7 @@ export function createMailService({ config, getToken, fetchImpl = fetch, deleteI
       const token = await getToken(info.mailbox, GMAIL_COMPOSE);
       // die Label-Liste braucht einen Lese-Scope (Codex S560 B1); nur geholt, wenn der Entwurf Labels trägt
       const labelToken = draftId == null ? token : await getToken(info.mailbox, GMAIL_READONLY);
-      return { status: 200, body: await serviceDraftsGet({ token, labelToken, mailbox: info.mailbox, draftId, params, fetchImpl }) };
+      return { status: 200, body: await vonGmail(serviceDraftsGet({ token, labelToken, mailbox: info.mailbox, draftId, params, fetchImpl }), 'nichts gelesen') };
     }
     if (Object.keys(params).length) throw new Absage(400, 'Entwürfe schreiben ohne Abfrageparameter');
     if ((method === 'POST' && !draftId) || (method === 'PUT' && draftId)) {
@@ -221,13 +234,13 @@ export function createMailService({ config, getToken, fetchImpl = fetch, deleteI
       // Ersetzen überschreibt einen Entwurf unwiederbringlich: zählt wie Löschen (Fable S560, Grenze 5/50 je Socket)
       if (method === 'PUT' && !darfLoeschen(ctx.socket)) throw new Absage(429, `höchstens ${config.draftDeletes.perMinute} Entwürfe je Minute und ${config.draftDeletes.perDay} je Tag löschen oder ersetzen; nichts geändert`);
       const token = await getToken(info.mailbox, GMAIL_COMPOSE);
-      const r = await gmailPost({ token, mailbox: info.mailbox, method, path: rest, body, fetchImpl });
+      const r = await vonGmail(gmailPost({ token, mailbox: info.mailbox, method, path: rest, body, fetchImpl }), `Entwurf evtl. ${draftId ? 'ersetzt' : 'angelegt'}, nicht wiederholen`);
       return { status: r.status, body: await r.json().catch(() => fehlerRumpf(502, 'Antwort von Gmail ohne JSON')) };
     }
     if (method === 'DELETE' && draftId) {
       if (!darfLoeschen(ctx.socket)) throw new Absage(429, `höchstens ${config.draftDeletes.perMinute} Entwürfe je Minute und ${config.draftDeletes.perDay} je Tag löschen; nichts gelöscht`);
       const token = await getToken(info.mailbox, GMAIL_COMPOSE);
-      const r = await serviceDraftDelete({ token, mailbox: info.mailbox, draftId, ...(deleteImpl ? { deleteImpl } : {}) });
+      const r = await vonGmail(serviceDraftDelete({ token, mailbox: info.mailbox, draftId, ...(deleteImpl ? { deleteImpl } : {}) }), 'Entwurf evtl. gelöscht, nicht wiederholen');
       if (r.ok) return { status: 204, body: null };
       return { status: r.status, body: await r.json().catch(() => fehlerRumpf(502, `Gmail ${r.status} ohne JSON; Entwurf evtl. gelöscht`)) };
     }
@@ -237,13 +250,13 @@ export function createMailService({ config, getToken, fetchImpl = fetch, deleteI
   async function handle(req, res, ctx = { socket: 'unbekannt' }) {
     const t0 = now();
     const c = { socket: String(ctx.socket), info: null };
-    let status;
+    let status; let gmailStatus = null;
     try {
       const r = await route(req, c);
       status = r.status;
       if (r.body == null) { res.writeHead(status); res.end(); } else send(res, status, r.body);
     } catch (e) {
-      if (e instanceof Absage) status = e.status;
+      if (e instanceof Absage) { status = e.status; gmailStatus = e.gmailStatus; }
       else if (e instanceof GmailReadError && e.status) status = e.status >= 400 && e.status < 600 ? e.status : 502;
       else status = e instanceof GmailReadError ? 502 : 500;
       if (!res.headersSent) send(res, status, fehlerRumpf(status, e instanceof Absage || e instanceof GmailReadError ? e.message : 'interner Fehler', e));
@@ -255,7 +268,7 @@ export function createMailService({ config, getToken, fetchImpl = fetch, deleteI
         time: new Date(t0).toISOString(), socket: c.socket,
         caller: String(req.headers?.['x-caller'] ?? '').replace(CALLER_RE, '').slice(0, 60) || null,
         method: String(req.method ?? '').slice(0, 10), route: c.info?.route?.slice(0, 120) ?? null, mailbox: c.info?.mailbox ?? null,
-        status, ms: now() - t0,
+        status, ...(gmailStatus ? { gmailStatus } : {}), ms: now() - t0,
       }); } catch { /* Protokoll nicht schreibbar: Antwort ist schon raus, Dienst läuft weiter (Codex S560 H2) */ }
     }
   }

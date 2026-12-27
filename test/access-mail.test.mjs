@@ -189,7 +189,7 @@ test('Senden ist nicht erreichbar: kein Unterbefehl, keine Option, keine Anfrage
 test('access-mail schreibt im Code nur über createCheckedDraft, updateCheckedDraft und deleteCheckedDraft (kein gmailPost, kein PUT/DELETE, kein Senden)', () => {
   const ROOT = path.resolve(import.meta.dirname, '..');
   // Was src/mail aus gmail.js holt, steht hier als feste Liste: Jede weitere (schreibende) Funktion fällt auf
-  const GMAIL_ERLAUBT = ['configureGmailGuard', 'createCheckedDraft', 'updateCheckedDraft', 'deleteCheckedDraft', 'checkedDraftId', 'draftExists', 'draftUnchanged', 'emailOf', 'GMAIL_COMPOSE', 'GMAIL_READONLY', 'gmailGet', 'headerOf', 'htmlToText', 'messageText', 'msgIdList'];
+  const GMAIL_ERLAUBT = ['configureGmailGuard', 'watchDraftWrites', 'createCheckedDraft', 'updateCheckedDraft', 'deleteCheckedDraft', 'checkedDraftId', 'draftExists', 'draftUnchanged', 'emailOf', 'GMAIL_COMPOSE', 'GMAIL_READONLY', 'gmailGet', 'headerOf', 'htmlToText', 'messageText', 'msgIdList'];
   const dateien = [...fs.readdirSync(path.join(ROOT, 'src/mail')).map((f) => `src/mail/${f}`), 'bin/access-mail.mjs'];
   for (const d of dateien) {
     const src = fs.readFileSync(path.join(ROOT, d), 'utf8');
@@ -563,6 +563,123 @@ test('S360: im Code steht keine usage-Prüfung hinter dem schreibenden Aufruf', 
   assert.doesNotMatch(nachCmd.slice(0, k), USAGE_RE, melde('src/mail/cli.js', 'cmdDraft in run'));
   // createCheckedDraft selbst: seine Fehler sind Exit 1
   for (const fn of ['createCheckedDraft', 'updateCheckedDraft']) assert.doesNotMatch(rumpf(lies('src/gmail.js'), `export async function ${fn}(`, 'gmail.js'), /\busage\b|AccessReadError/, `src/gmail.js: usage in ${fn}; seine Fehler sind Exit 1 (README § access-mail, Exit-Vertrag)`);
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// S361 „Exit 2 auch hinter Hilfsaufrufen ausschließen“: Der Strukturtest oben sieht nicht in Helfer. Hier wirft ein Helfer
+// nach dem Absenden: beim Anlegen draftLink (liest die Verlauf-ID aus der Antwort), beim Ersetzen probe (liest die
+// Zahl der Pausen, nachdem die erste Gegenprobe gescheitert ist).
+// ---------------------------------------------------------------------------------------------------------------
+const NACH_ABSENDEN = {
+  Anlegen: async (t, fehler) => {
+    const { env, dir } = setup(t);
+    fs.writeFileSync(path.join(dir, 'draft-links.json'), JSON.stringify({ [`hello@${DOM}`]: 'https://app.example.org/t/' }));
+    const f = draftsGestoert(google());
+    f.antwort = antwortMit(200, { id: 'r-9', message: { id: 'm-9', threadId: { toString() { throw fehler; } } } });
+    const r = await call(runMail, ['draft', '--from', 'hello', '--to', 'a@b.example', '--subject', 's', '--body', 'b'], { fetchImpl: f, env });
+    return { r, methoden: draftCalls(f).map((c) => c.method) };
+  },
+  Ersetzen: async (t, fehler) => {
+    const { env } = setup(t);
+    const base = google({ mails: {
+      mit1: { labels: ['INBOX'], headers: { From: 'k@k.example', Subject: 'S', 'Message-ID': '<p@k.example>' }, thread: 't-1' },
+      alt1: { labels: ['DRAFT'], headers: { To: 'k@k.example', Subject: 'Re: S' }, thread: 't-1', draftId: 'r-1', raw: Buffer.from('To: k@k.example\r\n\r\nalt').toString('base64url') },
+    } });
+    const f = async (url, init = {}) => {
+      if (draftCalls(base).length && /\/threads\//.test(String(url))) return antwortMit(429, { error: { message: 'Rate' } })();
+      return base(url, init);
+    };
+    const probeDelaysMs = { get length() { throw fehler; } };
+    const r = await call(runMail, ['draft', '--from', 'hello', '--reply-to', 'mit1', '--replace', 'alt1', '--body', 'b'], { fetchImpl: f, env, probeDelaysMs });
+    return { r, methoden: draftCalls(base).map((c) => c.method) };
+  },
+};
+const METHODE = { Anlegen: 'POST', Ersetzen: 'PUT' };
+/** Exit 1, „NICHT wiederholen“, keine Aufrufhilfe, und nirgends „nichts angelegt/geändert“ (auch nicht als JSON). */
+function assertEvtlGeschrieben({ r, methoden }, art) {
+  assert.deepEqual(methoden, [METHODE[art]], `${art}: nicht genau einmal geschrieben, der Fall prüft nichts (${r.err.split('\n')[0]})`);
+  assert.equal(r.code, 1, `${art}: Exit ${r.code} nach dem Absenden (${r.err.split('\n')[0]})`);
+  assert.match(r.err, /NICHT wiederholen/, art);
+  assert.doesNotMatch(r.err, /access-mail: Mail-Entwürfe/, `${art}: Aufrufhilfe nach dem Absenden`);
+  assert.doesNotMatch(r.err + r.out, /nichts (angelegt|geändert)|"angelegt": false|abweichungen/i, `${art}: behauptet, es sei nichts geschrieben`);
+}
+
+for (const art of Object.keys(NACH_ABSENDEN)) {
+  test(`S361: usage-Fehler in einem Helfer nach dem Absenden (${art}): Exit 1, „NICHT wiederholen“`, async (t) => {
+    const { AccessReadError } = await import('../src/read/accounts.js');
+    assertEvtlGeschrieben(await NACH_ABSENDEN[art](t, new AccessReadError('Helfer lehnt ab', { usage: true })), art);
+  });
+
+  test(`S361: DraftExistsError nach dem Absenden (${art}): Exit 1 statt 3, „NICHT wiederholen“`, async (t) => {
+    const { DraftExistsError } = await import('../src/mail/existing-draft.js');
+    assertEvtlGeschrieben(await NACH_ABSENDEN[art](t, new DraftExistsError({ postfach: 'p', verlauf: 't-1', entwuerfe: [{ nachrichtId: 'x1' }] })), art);
+  });
+
+  // mail-replies liest `abweichungen` bei Exit 1 als „nichts geändert“
+  test(`S361: ReplaceMismatchError nach dem Absenden (${art}): keine abweichungen in der Ausgabe`, async (t) => {
+    const { ReplaceMismatchError } = await import('../src/mail/existing-draft.js');
+    assertEvtlGeschrieben(await NACH_ABSENDEN[art](t, new ReplaceMismatchError({ postfach: 'p', verlauf: 't-1', nachrichtId: 'x1', abweichungen: [{ feld: 'to', alt: 'a', neu: 'b' }] })), art);
+  });
+}
+
+test('S361: lange Fehlermeldung nach dem Absenden: „NICHT wiederholen“ fällt nicht der Kürzung zum Opfer', async (t) => {
+  assertEvtlGeschrieben(await NACH_ABSENDEN.Anlegen(t, new Error(`${'x '.repeat(1500)}NICHT wiederholen`)), 'Anlegen');
+});
+
+test('S361: Absage 4xx nach dem Absenden: Exit 1 mit „NICHT wiederholen“, der Grund von Gmail bleibt', async (t) => {
+  const { env } = setup(t);
+  const f = draftsGestoert(google());
+  f.antwort = NACH_DEM_AUFRUF['API 400'];
+  const r = await call(runMail, ['draft', '--from', 'hello', '--to', 'a@b.example', '--subject', 's', '--body', 'b'], { fetchImpl: f, env });
+  assert.equal(r.code, 1);
+  assert.match(r.err, /NICHT wiederholen.*API 400: Invalid/);
+});
+
+/** draft --replace mit `eingriff(method, pfad, antwort)`: darf die Antwort der Attrappe nach dem Absenden austauschen. */
+async function ersetzenMit(t, eingriff) {
+  const { env } = setup(t);
+  const base = google({ mails: {
+    mit1: { labels: ['INBOX'], headers: { From: 'k@k.example', Subject: 'S', 'Message-ID': '<p@k.example>' }, thread: 't-1' },
+    alt1: { labels: ['DRAFT'], headers: { To: 'k@k.example', Subject: 'Re: S' }, thread: 't-1', draftId: 'r-1', raw: Buffer.from('To: k@k.example\r\n\r\nalt').toString('base64url') },
+  } });
+  const f = async (url, init = {}) => {
+    const r = await base(url, init);
+    return draftCalls(base).length ? await eingriff(init.method ?? 'GET', new URL(url), r) ?? r : r;
+  };
+  const r = await call(runMail, ['draft', '--from', 'hello', '--reply-to', 'mit1', '--replace', 'alt1', '--no-quote', '--body', 'b'], { fetchImpl: f, env });
+  return { r, methoden: draftCalls(base).map((c) => c.method) };
+}
+
+test('S361 (Codex B1): PUT-Antwort mit kaputter Nachrichten-ID: „NICHT wiederholen“ steht auch bei ReplaceUnverifiedError, Sicherung bleibt genannt', async (t) => {
+  const e = await ersetzenMit(t, (m) => (m === 'PUT' ? antwortMit(200, { id: 'r-1', message: { id: { toString: null }, threadId: 't-1' } })() : null));
+  assertEvtlGeschrieben(e, 'Ersetzen');
+  assert.match(e.r.json.ersetzt.sicherung, /alt1\.eml$/);
+});
+
+test('S361 (Codex B2): Helfer der Gegenprobe meldet „nichts geändert“: steht weder auf stderr noch in gegenprobe.fehler', async (t) => {
+  const e = await ersetzenMit(t, async (m, u, r) => {
+    if (m !== 'GET' || u.searchParams.get('format') !== 'full') return null;
+    const { payload, ...kopf } = await r.json();
+    let tief = { mimeType: 'multipart/mixed', headers: [], parts: [] };
+    for (let i = 0; i < 25; i++) tief = { mimeType: 'multipart/mixed', headers: [], parts: [tief] };
+    return antwortMit(200, { ...kopf, payload: { mimeType: 'multipart/mixed', filename: '', headers: payload.headers, body: { size: 0 }, parts: [{ ...payload, filename: '' }, tief] } })();
+  });
+  assertEvtlGeschrieben(e, 'Ersetzen');
+  assert.match(e.r.json.gegenprobe.fehler, /zu tief verschachtelt/, 'der Grund bleibt');
+});
+
+test('S361: Der Merker gilt je Aufruf: ein Aufruffehler, während und nachdem ein anderer Aufruf schreibt, bleibt Exit 2', async (t) => {
+  const { env } = setup(t);
+  const base = google();
+  const falsch = () => call(runMail, ['draft', '--from', 'hello', '--to', ',', '--subject', 's', '--body', 'b'], { fetchImpl: base, env });
+  let waehrend = null;
+  const f = async (url, init = {}) => {
+    const r = await base(url, init);
+    if (init.method === 'POST' && /\/drafts$/.test(new URL(url).pathname)) waehrend = await falsch();
+    return r;
+  };
+  const gut = await call(runMail, ['draft', '--from', 'hello', '--to', 'a@b.example', '--subject', 's', '--body', 'b'], { fetchImpl: f, env });
+  assert.deepEqual([gut.code, waehrend?.code, (await falsch()).code], [0, 2, 2]);
 });
 
 // ---------------------------------------------------------------------------------------------------------------

@@ -455,12 +455,16 @@ access-mail draft --from <postfach> --reply-to <mail-id> (--body … | --body-fi
   (Ersetzen: Gegenprobe bestanden); **3 = im
   Verlauf liegt schon ein Entwurf, sicher nichts angelegt** (ab v1.14.0); **2 = Aufruf
   falsch, sicher nichts angelegt**: jeder Aufruffehler (Argumente, Pflichtfelder, Adressen, Mail-ID, „Ausgangsmail ohne
-  Absender“ nach dem Lesen der Ausgangsmail) fällt, bevor `drafts.create` bzw. `drafts.update` läuft; 1 = alles andere. Fehler nach dem
-  Aufruf sind immer Exit 1: bei 5xx, Abbruch oder Antwort ohne Entwurfs-ID mit „NICHT wiederholen“ (der Entwurf kann
-  angelegt sein), bei 4xx ohne (Google hat abgelehnt); beim Ersetzen auch, wenn die Gegenprobe nicht besteht. Exit 1 heißt nie „sicher nichts angelegt“; Abnehmer werten
-  es als „evtl. angelegt“. Eine neue Prüfung gehört vor `createCheckedDraft` bzw. `updateCheckedDraft`; dahinter wirft sie nie `usage`, auch
-  nicht in einem Helfer. `test/access-mail.test.mjs` (Tests „S360: …“) hält das am Verhalten und an der Reihenfolge
-  im Code fest; eine `usage`-Prüfung in einem Helfer, der nach dem Aufruf läuft, sieht der Strukturtest nicht.
+  Absender“ nach dem Lesen der Ausgangsmail) fällt, bevor `drafts.create` bzw. `drafts.update` läuft; 1 = alles andere.
+  `run()` merkt sich direkt vor dem Absenden, dass geschrieben wird (`watchDraftWrites` in `src/gmail.js`, auch über den
+  Mail-Entwurfsdienst). Danach ist **jeder** Fehler Exit 1 mit „NICHT wiederholen“ und ohne Aufrufhilfe, egal was ihn
+  wirft (S361), auch bei 4xx (Gmail oder der Dienst hat abgelehnt, der Grund steht dahinter) und wenn beim Ersetzen die Gegenprobe nicht
+  besteht. Exit 1 heißt nie „sicher nichts angelegt“; Abnehmer werten es als „evtl. angelegt“ (Ausnahme: `abweichungen` als Feld
+  der JSON-Ausgabe, dann ist nichts geändert). Eine neue Prüfung gehört trotzdem vor `createCheckedDraft` bzw. `updateCheckedDraft`:
+  Dahinter hält der Merker nur den Exit-Code des Befehls richtig, die Bibliothek `draftMail` würfe weiter `usage`.
+  `test/access-mail.test.mjs` hält das fest: Tests „S360: …“ am Verhalten und an der Reihenfolge im Code, Tests „S361: …“
+  mit Fehlern aus Helfern nach dem Absenden. Der Strukturtest aus S360 sieht nur den Code direkt hinter dem Aufruf, nicht
+  in die Helfer; für den Befehl deckt das der Merker ab, für `draftMail` nicht.
 
 ## Sperr-Label einrichten: `scripts/security-label.mjs` (ab v1.3.0)
 

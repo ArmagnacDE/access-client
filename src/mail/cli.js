@@ -17,7 +17,7 @@
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join } from 'node:path';
 import { configDir } from '../google-auth.js';
-import { configureGmailGuard } from '../gmail.js';
+import { configureGmailGuard, watchDraftWrites } from '../gmail.js';
 import { AccessReadError, loadConfig, resolveMailbox } from '../read/accounts.js';
 import { COMMAND_MAX, deleteDraftMails, DELETE_MAX, parseTargets } from './delete.js';
 import { loadDraftLinks } from './draft-link.js';
@@ -181,9 +181,28 @@ const COMMANDS = {
   'draft-delete': { values: ['from'], multi: ['draft', 'message'], flags: ['delete', 'help'] },
 };
 
+const ERR_MAX = 2000; // mehr als bei access-read: Die Meldung nennt evtl. mehrere Dateinamen, IDs und den Pfad der Sicherung
+const errorText = (t) => redact(String(t)).slice(0, ERR_MAX);
+const AFTER_WRITE = 'Fehler, nachdem der Entwurf abgesendet war; NICHT wiederholen, erst im Postfach nachsehen. Grund: ';
+/** „nichts angelegt/geändert“ aus dem Text eines Helfers nehmen: Nach dem Absenden stimmt es nicht mehr. */
+const withoutClaim = (t) => String(t).replace(/[;,]?\s*nichts (?:angelegt|geändert)/gi, '');
+/**
+ * Zeile für stderr zu einem Fehler von draft nach dem Absenden (S361), egal woher: Der Entwurf kann geschrieben sein.
+ * Geprüft wird der fertige Text, damit Kürzung und Schwärzung „NICHT wiederholen“ nicht treffen. DraftExistsError und
+ * ReplaceMismatchError sagen nur „nichts geschrieben“, darum bleibt von ihnen der Name. Hat Gmail abgelehnt
+ * (nichtsGeschrieben), stimmt „nichts geändert“ und bleibt stehen.
+ */
+function afterWriteText(e) {
+  let grund = String(e?.message ?? e);
+  if (e instanceof DraftExistsError || e instanceof ReplaceMismatchError) grund = e.name;
+  else if (!e?.nichtsGeschrieben) grund = withoutClaim(grund);
+  const text = errorText(grund);
+  return text.includes('NICHT wiederholen') ? text : errorText(AFTER_WRITE + grund);
+}
+
 /**
  * Einstieg. Exit-Code: 0 ok, 1 Fehler, 2 Aufruf falsch, 3 im Verlauf liegt schon ein Entwurf (nichts angelegt), 4 nur
- * draft-delete: sicher kein Entwurf gelöscht.
+ * draft-delete: sicher kein Entwurf gelöscht. Bei draft gibt es 2 und 3 nur, solange nichts abgesendet ist.
  * @param {string[]} argv
  * @param {{ fetchImpl?: typeof fetch, deleteImpl?: Function, env?: object, stdout?: { write: Function }, stderr?: { write: Function }, probeDelaysMs?: number[] }} [deps]  deleteImpl nur für Tests:
  *   Das Löschen läuft nicht über fetchImpl (deleteCheckedDraft)
@@ -193,6 +212,7 @@ export async function run(argv, deps = {}) {
   const d = { fetchImpl: deps.fetchImpl ?? fetch, deleteImpl: deps.deleteImpl, env, probeDelaysMs: deps.probeDelaysMs };
   const out = deps.stdout ?? process.stdout;
   const err = deps.stderr ?? process.stderr;
+  let abgesendet = false;
   try {
     // draft-delete nur als erstes Argument; sonst gelten die Optionen von draft
     const { pos, opt } = parseArgs(argv, argv[0] === 'draft-delete' ? COMMANDS['draft-delete'] : COMMANDS.draft);
@@ -209,18 +229,19 @@ export async function run(argv, deps = {}) {
       out.write(`${JSON.stringify({ hinweis, ...r }, null, 2)}\n`);
       return exit;
     }
-    const r = await cmdDraft(opt, config, d);
+    const r = await watchDraftWrites(() => { abgesendet = true; }, async () => await cmdDraft(opt, config, d));
     out.write(`${JSON.stringify({ hinweis: r.ersetzt ? HINWEIS_REPLACED : HINWEIS, ...r }, null, 2)}\n`);
     return 0;
   } catch (e) {
-    // mehr als bei access-read: Die Meldung nennt evtl. mehrere Dateinamen, IDs und den Pfad der Sicherung
-    err.write(`access-mail: ${redact(String(e?.message ?? e)).slice(0, 2000)}\n`);
+    err.write(`access-mail: ${abgesendet ? afterWriteText(e) : errorText(e?.message ?? e)}\n`);
+    if (abgesendet && !(e instanceof ReplaceUnverifiedError)) return 1;
     if (e instanceof DraftExistsError) {
       out.write(`${JSON.stringify({ hinweis: HINWEIS_EXISTS, angelegt: false, postfach: e.postfach, verlauf: e.verlauf, vorhandeneEntwuerfe: e.entwuerfe }, null, 2)}\n`);
       return 3;
     }
     if (e instanceof ReplaceMismatchError || e instanceof ReplaceUnverifiedError) {
       const { name, ...angaben } = e;
+      if (angaben.gegenprobe?.fehler) angaben.gegenprobe = { ...angaben.gegenprobe, fehler: withoutClaim(angaben.gegenprobe.fehler) };
       out.write(`${JSON.stringify({ hinweis: name === 'ReplaceMismatchError' ? HINWEIS_MISMATCH : HINWEIS_UNVERIFIED, ...angaben }, null, 2)}\n`);
       return 1;
     }

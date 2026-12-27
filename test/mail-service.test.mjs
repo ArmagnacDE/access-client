@@ -9,10 +9,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { google, DOM, SA_KEY, COMPOSE, READONLY } from './helpers/google-mail-fake.mjs';
+import { google, DOM, SA_KEY, COMPOSE, READONLY, setup } from './helpers/google-mail-fake.mjs';
 import { tmpDir } from './helpers/tmpdir.mjs';
 import { configureGmailGuard, createCheckedDraft, deleteCheckedDraft, draftExists, getMessage, gmailGet, listMessageIds, updateCheckedDraft, GmailBlockedError, GmailReadError } from '../src/gmail.js';
 import { run as mailGuard } from '../src/mail-guard-cli.js';
+import { run as runMail } from '../src/mail/cli.js';
+import { AccessReadError } from '../src/read/accounts.js';
 import { getDelegatedToken } from '../src/google-auth.js';
 import { MAIL_SERVICE_TOKEN, mailServiceFetch } from '../src/mail-service/client.js';
 import { createMailService, validateServiceConfig } from '../src/mail-service/server.js';
@@ -318,4 +320,18 @@ test('Fable: gmail-setup und Filter-Aufräumen brechen mit dem Platzhalter klar 
   await assert.rejects(readMailSettings({ token: MAIL_SERVICE_TOKEN, mailbox: BOX, fetchImpl }), /Mail-Entwurfsdienst/);
   await assert.rejects(planSecurityLabel({ labelsToken: MAIL_SERVICE_TOKEN, filtersToken: MAIL_SERVICE_TOKEN, mailbox: BOX, label: 'agent-no-read', fetchImpl }), /Mail-Entwurfsdienst/);
   assert.equal(rief, 0);
+});
+
+// Über den Dienst geht der schreibende Aufruf an fetchImpl vorbei; der Merker muss ihn trotzdem sehen.
+test('S361: access-mail draft über den Dienst: usage-Fehler nach dem Absenden ist Exit 1 mit „NICHT wiederholen“', async (t) => {
+  const { g } = await start(t);
+  const { env } = setup(t);
+  let err = '';
+  const code = await runMail(['draft', '--from', 'hello', '--to', 'kunde@example.com', '--subject', 's', '--body', 'b'], {
+    env, fetchImpl: async () => { throw new Error('am Dienst vorbei'); },
+    stdout: { write: () => { throw new AccessReadError('nach dem Absenden', { usage: true }); } }, stderr: { write: (x) => { err += x; } },
+  });
+  assert.deepEqual(gmailAufrufe(g).filter((c) => c.method !== 'GET').map((c) => c.method), ['POST'], 'Entwurf ist angelegt');
+  assert.equal(code, 1, err.split('\n')[0]);
+  assert.match(err, /NICHT wiederholen/);
 });

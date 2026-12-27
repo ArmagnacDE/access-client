@@ -17,7 +17,7 @@
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join } from 'node:path';
 import { configDir } from '../google-auth.js';
-import { configureGmailGuard } from '../gmail.js';
+import { configureGmailGuard, watchDraftWrites } from '../gmail.js';
 import { AccessReadError, loadConfig, resolveMailbox } from '../read/accounts.js';
 import { COMMAND_MAX, deleteDraftMails, DELETE_MAX, parseTargets } from './delete.js';
 import { loadDraftLinks } from './draft-link.js';
@@ -182,8 +182,19 @@ const COMMANDS = {
 };
 
 /**
+ * Fehler von draft nach dem Absenden (S361), egal woher: Der Entwurf kann geschrieben sein. „NICHT wiederholen“ steht
+ * vorn, damit die Kürzung es nicht trifft. DraftExistsError und ReplaceMismatchError behaupten „nichts angelegt“ bzw.
+ * „nichts geändert“; das stimmt hier nicht mehr, darum nur ihr Name.
+ */
+function afterWriteMessage(e) {
+  if (e instanceof ReplaceUnverifiedError) return e.message;
+  const grund = e instanceof DraftExistsError || e instanceof ReplaceMismatchError ? e.name : String(e?.message ?? e);
+  return `Fehler, nachdem der Entwurf an Gmail abgesendet war; NICHT wiederholen, erst im Postfach nachsehen. Grund: ${grund}`;
+}
+
+/**
  * Einstieg. Exit-Code: 0 ok, 1 Fehler, 2 Aufruf falsch, 3 im Verlauf liegt schon ein Entwurf (nichts angelegt), 4 nur
- * draft-delete: sicher kein Entwurf gelöscht.
+ * draft-delete: sicher kein Entwurf gelöscht. Bei draft gibt es 2 und 3 nur, solange nichts abgesendet ist.
  * @param {string[]} argv
  * @param {{ fetchImpl?: typeof fetch, deleteImpl?: Function, env?: object, stdout?: { write: Function }, stderr?: { write: Function }, probeDelaysMs?: number[] }} [deps]  deleteImpl nur für Tests:
  *   Das Löschen läuft nicht über fetchImpl (deleteCheckedDraft)
@@ -193,6 +204,7 @@ export async function run(argv, deps = {}) {
   const d = { fetchImpl: deps.fetchImpl ?? fetch, deleteImpl: deps.deleteImpl, env, probeDelaysMs: deps.probeDelaysMs };
   const out = deps.stdout ?? process.stdout;
   const err = deps.stderr ?? process.stderr;
+  let abgesendet = false;
   try {
     // draft-delete nur als erstes Argument; sonst gelten die Optionen von draft
     const { pos, opt } = parseArgs(argv, argv[0] === 'draft-delete' ? COMMANDS['draft-delete'] : COMMANDS.draft);
@@ -209,12 +221,13 @@ export async function run(argv, deps = {}) {
       out.write(`${JSON.stringify({ hinweis, ...r }, null, 2)}\n`);
       return exit;
     }
-    const r = await cmdDraft(opt, config, d);
+    const r = await watchDraftWrites(() => { abgesendet = true; }, async () => await cmdDraft(opt, config, d));
     out.write(`${JSON.stringify({ hinweis: r.ersetzt ? HINWEIS_REPLACED : HINWEIS, ...r }, null, 2)}\n`);
     return 0;
   } catch (e) {
     // mehr als bei access-read: Die Meldung nennt evtl. mehrere Dateinamen, IDs und den Pfad der Sicherung
-    err.write(`access-mail: ${redact(String(e?.message ?? e)).slice(0, 2000)}\n`);
+    err.write(`access-mail: ${redact(abgesendet ? afterWriteMessage(e) : String(e?.message ?? e)).slice(0, 2000)}\n`);
+    if (abgesendet && !(e instanceof ReplaceUnverifiedError)) return 1;
     if (e instanceof DraftExistsError) {
       out.write(`${JSON.stringify({ hinweis: HINWEIS_EXISTS, angelegt: false, postfach: e.postfach, verlauf: e.verlauf, vorhandeneEntwuerfe: e.entwuerfe }, null, 2)}\n`);
       return 3;

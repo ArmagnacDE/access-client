@@ -2,6 +2,7 @@
 // Lesen nur über feste GET-Pfade; Sicherheitsmails (ein konfiguriertes Label, siehe configureGmailGuard) gesperrt.
 // Keine Fremd-Abhängigkeiten (Node ≥ 22, natives fetch).
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
 import https from 'node:https';
 import { getAccessToken } from './google-auth.js';
@@ -89,6 +90,12 @@ export function assertNoSend(path) {
 const WRITE_PATH = /^drafts(\/[A-Za-z0-9_-]+)?$/;
 const WRITE_METHODS = new Set(['POST', 'PUT']);
 
+// Wer wissen muss, ob schon geschrieben wurde (access-mail, S361), hängt sich hier ein statt an fetchImpl: Mit
+// ACCESS_MAIL_SERVICE geht der Aufruf an fetchImpl vorbei. Je Aufrufkette, nicht je Prozess.
+const draftWrites = new AsyncLocalStorage();
+/** `fn` ausführen; `onWrite` läuft darin direkt vor jedem Absenden an drafts (POST) bzw. drafts/<id> (PUT). */
+export const watchDraftWrites = (onWrite, fn) => draftWrites.run(onWrite, fn);
+
 /**
  * Die gemeinsame Hülle für schreibende Gmail-Aufrufe (createDraft, createCheckedDraft; updateCheckedDraft mit PUT
  * drafts/<id>).
@@ -103,6 +110,7 @@ export async function gmailPost({ token, mailbox = 'me', path, body, method = 'P
   if (!WRITE_PATH.test(String(path))) throw new Error(`Gmail: schreibender Pfad „${String(path).slice(0, 80)}“ nicht erlaubt (nur drafts, drafts/<id>)`);
   if (!token) throw new Error('Gmail: kein Zugangstoken');
   const url = `${GMAIL_USERS}${encodeURIComponent(mailbox)}/${path}`;
+  draftWrites.getStore()?.();
   return (isServiceToken(token) ? mailServiceFetch : fetchImpl)(url, {
     method: m,
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },

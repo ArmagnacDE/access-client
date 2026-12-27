@@ -9,7 +9,7 @@ import { headerOf, PART_MAX } from '../gmail.js';
 import { addressesOf } from './existing-draft.js';
 import { buildQuote } from './quote.js';
 import { BIDI, FORWARD, HISTORY_NOTE, isOutlookHead, ORIGINAL_REPLY, OUTLOOK_FROM, OUTLOOK_NEXT, ownPart, quoteWords, REPLY_HEAD } from './support-quotes.js';
-import { dateOf, headerAddresses, mailText, senderOf, textVersions } from './support-text.js';
+import { dateOf, headerAddresses, linkTargets, mailText, senderOf, textVersions } from './support-text.js';
 
 /** Zeichen des Verlaufs samt Köpfen, wie in der App. */
 export const HISTORY_MAX = 100_000;
@@ -66,19 +66,33 @@ function involvedIn(value) {
 
 const plainWords = (text) => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 const joined = (words) => ` ${words.join(' ')} `;
-/** Selbst geschriebene und zitierte Zeilen (mit „>“ oder ab dem ersten Kopf einer Antwort oder Weiterleitung). */
+const HEAD_START = /^\s*(on|am|le|el|il)\b.*\d/i;
+/**
+ * Selbst geschriebene und zitierte Zeilen. Zitiert sind „>“-Zeilen und Köpfe; steht unter dem Kopf einer Antwort kein „>“, und nach
+ * einem Outlook-Kopf oder einer Weiterleitung, alles bis zum Ende (dort ist Eigenes nicht zu unterscheiden).
+ */
 function splitQuotedLines(body) {
   const lines = body.replace(BIDI, '').split('\n');
-  const from = lines.findIndex((l, i) => FORWARD.test(l) || ORIGINAL_REPLY.test(l) || isOutlookHead(lines, i) || (REPLY_HEAD.test(l) && /\d/.test(l)));
-  const isQuoted = (l, i) => /^\s*>/.test(l) || (from >= 0 && i >= from);
-  return { own: lines.filter((l, i) => !isQuoted(l, i)).join('\n'), quoted: lines.filter(isQuoted).map((l) => l.replace(/^[\s>]+/, '')) };
+  const quoted = lines.map((l) => /^\s*>/.test(l));
+  for (let i = 0; i < lines.length; i += 1) {
+    if (quoted[i]) continue;
+    // Kopf auch umgebrochen: „Am … schrieb Name“ ⏎ „<adresse>:“
+    const wrapped = i > 0 && !quoted[i - 1] && HEAD_START.test(lines[i - 1]) && !HEAD_START.test(lines[i]) && /[:<>@]/.test(lines[i]) && REPLY_HEAD.test(`${lines[i - 1]} ${lines[i]}`);
+    const reply = wrapped || (REPLY_HEAD.test(lines[i]) && /\d/.test(lines[i]));
+    if (wrapped) quoted[i - 1] = true;
+    const next = lines.findIndex((l, k) => k > i && l.trim());
+    if ((reply && !(next > 0 && /^\s*>/.test(lines[next]))) || FORWARD.test(lines[i]) || ORIGINAL_REPLY.test(lines[i]) || isOutlookHead(lines, i)) { quoted.fill(true, i); break; }
+    if (reply) quoted[i] = true;
+  }
+  return { own: lines.filter((_, i) => !quoted[i]).join('\n'), quoted: lines.filter((_, i) => quoted[i]).map((l) => l.replace(/^[\s>]+/, '')) };
 }
 /** Wörter, die Mailprogramme in einen Zitatkopf schreiben, dazu Wochentage und Monate, auch gekürzt („Nov“). */
-const HEAD_WORDS = new Set('am um uhr den schrieb on at wrote pm le à a écrit el il alle ore las escribió ha scritto cet cest mez mesz gmt utc'.split(' '));
+const HEAD_WORDS = new Set('am um uhr den schrieb on at wrote pm le à a écrit el il alle ore las escribió ha scritto cet cest mez mesz gmt utc giorno bst est edt pst pdt'.split(' '));
 const DATE_WORDS = ['de', 'en', 'fr', 'es', 'it'].flatMap((l) => [...Array.from({ length: 12 }, (_, i) => new Date(Date.UTC(2026, i, 1)).toLocaleString(l, { month: 'long', timeZone: 'UTC' })),
   ...Array.from({ length: 7 }, (_, i) => new Date(Date.UTC(2026, 0, i + 1)).toLocaleString(l, { weekday: 'long', timeZone: 'UTC' }))].map((w) => w.toLowerCase()));
+const SHORT_DAYS = new Set(['mo', 'di', 'mi', 'do', 'fr', 'sa', 'so']); // „Di.“ hat nur zwei Buchstaben
 const HEADERS = ['From', 'Reply-To', 'To', 'Cc'];
-const ownVersions = (m) => textVersions(m).map((t) => splitQuotedLines(clean(t)).own);
+const ownVersions = (m) => [...textVersions(m).map((t) => splitQuotedLines(clean(t)).own), linkTargets(m)];
 /**
  * Prüfer: Steht eine zitierte Zeile am Stück in einem der Texte (Wörter und Linkziele), oder ist sie ein Zitatkopf, der nur Beteiligte
  * der Nachrichten blocks nennt?
@@ -88,6 +102,7 @@ function lineChecker(blocks, texts) {
   const links = new Set(known.flatMap((k) => k.links));
   const lines = new Set(texts.flatMap((t) => t.split('\n')).map((l) => plainWords(l).join(' '))); // schneller Weg für unveränderte Zeilen
   const people = new Set(blocks.flatMap(({ m }) => HEADERS.flatMap((h) => plainWords(headerOf(m, h)))));
+  const addresses = new Set(blocks.flatMap(({ m }) => HEADERS.flatMap((h) => involvedIn(headerOf(m, h)))));
   const seen = new Map();
   const has = (piece) => {
     const q = quoteWords(piece);
@@ -99,12 +114,16 @@ function lineChecker(blocks, texts) {
     const label = OUTLOOK_FROM.test(line) || OUTLOOK_NEXT.test(line);
     const rest = label ? line.slice(line.indexOf(':') + 1) : line.replace(FORWARD, '').replace(ORIGINAL_REPLY, '');
     if (has(rest)) return true;
-    const words = plainWords(rest);
-    return (label || words.some((w) => people.has(w)))
-      && words.every((w) => /^\d{1,4}$/.test(w) || people.has(w) || HEAD_WORDS.has(w) || (w.length >= 3 && DATE_WORDS.some((d) => d.startsWith(w))));
+    // Vor der Adresse eines Beteiligten darf in einem Kopf jeder Name stehen, etwa der aus dem Adressbuch
+    const named = REPLY_HEAD.test(line) || (label && !SUBJECT.test(line));
+    const words = plainWords(named ? rest.replace(/[^<>,;:\d]{0,80}<([^<>\s]+)>/g, (all, a) => (addresses.has(a.toLowerCase()) ? ' ' : all)) : rest);
+    if (named && !words.length) return true;
+    return (label || named || words.some((w) => people.has(w)))
+      && words.every((w) => /^\d{1,4}$/.test(w) || people.has(w) || HEAD_WORDS.has(w) || SHORT_DAYS.has(w) || (w.length >= 3 && DATE_WORDS.some((d) => d.startsWith(w))));
   };
   return (line) => { if (!seen.has(line)) seen.set(line, check(line)); return seen.get(line); };
 }
+const SUBJECT = /^\s*\**\s*(objet|subject|betreff|asunto|oggetto)\b/i;
 const NOTE = /^\[(?:Nachricht ohne Text|Rest dieser Nachricht fehlt, zu lang|Die (?:älteste Nachricht fehlt|\d{1,4} ältesten Nachrichten fehlen), Verlauf zu lang)\]$/;
 /**
  * Nachrichten ohne die, deren Zitat etwas zeigt, das nicht jeder Empfänger kennt. ownPart nimmt nur wörtliche Zitate am Ende heraus;
@@ -169,10 +188,11 @@ const count = (n, one, many) => (n === 1 ? `1 ${one}` : `${n} ${many}`);
  * Liegt im Verlauf nur eine Nachricht, ist es wie bisher deren Zitat mit Formatierung (buildQuote), sonst der ganze Verlauf.
  * Mit geht nur, woran jeder Empfänger des Entwurfs beteiligt war (From, Reply-To, To, Cc; nie Bcc); Entwürfe und Papierkorb nie.
  * @param {object[]} thread  Nachrichten in der Reihenfolge von Gmail
- * @param {{ mailbox: string, recipients: string[], own?: { text?: string, html?: string } }} o  recipients: An und Cc des Entwurfs
+ * @param {{ mailbox: string, recipients: string[], own?: { text?: string, html?: string }, replyTo?: string|null, replace?: string|null }} o
+ *   recipients: An und Cc des Entwurfs; replyTo: ID der beantworteten Mail; replace: ID des Entwurfs, der ersetzt wird
  * @returns {{ quote: { text: string, html: string }|null, note: string|null }}  note: was oder warum etwas fehlt, für die Ausgabe
  */
-export function buildThreadQuote(thread, { mailbox, recipients, own = {} }) {
+export function buildThreadQuote(thread, { mailbox, recipients, own = {}, replyTo = null, replace = null }) {
   const isDraft = (m) => (m.labelIds ?? []).includes('DRAFT');
   const messages = thread.filter((m) => !isDraft(m));
   const to = addressesOf(recipients).split(', ').filter(Boolean);
@@ -181,7 +201,7 @@ export function buildThreadQuote(thread, { mailbox, recipients, own = {} }) {
     return !(m.labelIds ?? []).includes('TRASH') && to.length > 0 && to.every((a) => known.includes(a));
   };
   const blocks = blocksOf(messages, mailbox);
-  const shared = withoutLeaks(blocks, blocks.filter(({ m }) => isShared(m)), thread.filter(isDraft));
+  const shared = withoutLeaks(blocks, blocks.filter(({ m }) => isShared(m)), thread.filter((m) => isDraft(m) && m.id !== replace));
   if (!shared.length) return { quote: null, note: 'Kein Verlauf im Entwurf: An jeder früheren Nachricht war mindestens ein Empfänger nicht beteiligt oder sie zitiert eine solche' };
   if (messages.length === 1) return { quote: buildQuote(messages[0]), note: null };
 
@@ -196,6 +216,7 @@ export function buildThreadQuote(thread, { mailbox, recipients, own = {} }) {
   }
   const missing = messages.length - shared.length;
   const notes = [
+    replyTo && !shared.some(({ m }) => m.id === replyTo) && 'ACHTUNG: Die beantwortete Mail fehlt im Verlauf, siehe nächster Punkt',
     missing && `${count(missing, 'Nachricht fehlt', 'Nachrichten fehlen')}: Papierkorb, ein Empfänger war nicht beteiligt oder sie zitiert eine solche Nachricht`,
     r.cut && `${count(r.cut, 'älteste Nachricht fehlt', 'älteste Nachrichten fehlen')}: Verlauf zu lang`,
     r.shortened && 'Die neueste Nachricht ist gekürzt: zu lang',

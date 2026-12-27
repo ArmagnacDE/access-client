@@ -285,7 +285,7 @@ export async function draftMail({ keyFile, mailbox, to = null, cc = null, subjec
     // Grund (PR #22): Die Antwort ist wichtiger als der Verlauf darunter.
     if (mitVerlauf) {
       try {
-        const z = quoteBuilder(verlauf.messages, { mailbox, recipients: [...an, ...kopie], own: inhalt });
+        const z = quoteBuilder(verlauf.messages, { mailbox, recipients: [...an, ...kopie], own: inhalt, replyTo, replace });
         if (z.quote) Object.assign(draft, withQuote(inhalt, z.quote));
         zitat = z.quote ? { zitat: true, ...(z.note ? { zitatHinweis: z.note } : {}) } : { zitat: false, zitatGrund: z.note };
       } catch (e) { zitat = { zitat: false, zitatGrund: `Zitat nicht gebaut: ${String(e?.message ?? e).slice(0, 200)}` }; }

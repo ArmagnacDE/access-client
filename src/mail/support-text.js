@@ -69,8 +69,16 @@ export function mailText(m) {
 
 /** Jede Textfassung der Mail einzeln (auch die, die mailText nicht nimmt); aus HTML ohne Zitat. */
 export function textVersions(m) {
-  const leaves = (p, depth = 0) => (!p || depth > DEPTH_MAX || p.filename || isAttachment(p) ? [] : Array.isArray(p.parts) ? p.parts.flatMap((c) => leaves(c, depth + 1)) : [p]);
-  return [mailText(m), ...leaves(m?.payload).filter((p) => /^text\/(plain|html)$/.test(typeOf(p))).map((p) => messageText({ payload: p }).text)];
+  return [mailText(m), ...textLeaves(m?.payload).map((p) => messageText({ payload: p }).text)];
+}
+const textLeaves = (p, depth = 0) => (!p || depth > DEPTH_MAX || p.filename || isAttachment(p) ? []
+  : Array.isArray(p.parts) ? p.parts.flatMap((c) => textLeaves(c, depth + 1)) : /^text\/(plain|html)$/.test(typeOf(p)) ? [p] : []);
+/** Linkziele aus dem HTML vor dem ersten Zitat, je Zeile eins: Der Text daraus nennt sie nicht, ein Zitat im Klartext schon. */
+export function linkTargets(m) {
+  return textLeaves(m?.payload).flatMap((p) => {
+    const own = String(messageText({ payload: p }).html ?? '').split(/<blockquote|<[^<>]*gmail_quote/i, 1)[0];
+    return [...own.matchAll(/\shref\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)].map((x) => (x[1] ?? x[2]).replace(/&amp;/gi, '&').trim());
+  }).join('\n');
 }
 
 // ---------- Adressen (mailbox.mjs) ----------

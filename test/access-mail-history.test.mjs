@@ -128,6 +128,43 @@ test('Codex B7: Neben sehr langem eigenem Text bleibt der Entwurf unter der Lese
   assert.ok(near.body.length < 200_000);
   assert.match(near.body, /Rest dieser Nachricht fehlt/);
 });
+// Reviewer S578 (gegen c28ff10 rot): Liegt eine interne Mail im Verlauf, fällt trotzdem keine Kundenmail mit normalem Zitat weg
+const DATE = 'Am Di., 24. Nov. 2026 um 12:00 Uhr schrieb';
+const SHIPPED = 'ZWEI: Hallo Erika,\ndein Paket ist unterwegs.\nViele Grüße\nNina';
+const link = 'https://track.example/paket?id=123&lang=de';
+for (const [name, ours, reply] of [
+  ['BL1 deutscher Gmail-Kopf mit Wochentag, Zitat gekürzt', { text: SHIPPED }, `DREI: Danke!\n\n${DATE} ${SHOP}:\n> dein Paket ist unterwegs.\n> Nina`],
+  ['BL1 Kopf vor der Adresse umgebrochen', { text: SHIPPED }, `DREI: Danke!\n\n${DATE} Shop Beispiel\n<${BOX}>:\n\n> dein Paket ist unterwegs.`],
+  ['H3 englischer und italienischer Kopf', { text: SHIPPED }, `DREI: Danke!\n\nIl giorno mar 24 nov 2026 alle ore 12:00 ${SHOP} ha scritto:\n> dein Paket ist unterwegs.\n>\n> On Tue, Nov 24, 2026 at 12:00 PM EST ${SHOP} wrote:\n> > Nina`],
+  ['BL2 Link nur im HTML unserer Mail', { html: `<p>ZWEI: Hallo Erika,</p><p>hier die <a href="${link.replace('&', '&amp;')}">Sendungsverfolgung</a>.</p><p>Nina</p>` }, `DREI: Danke!\n\n${DATE} ${SHOP}:\n> hier die Sendungsverfolgung <${link}>.\n> Nina`],
+  ['H1 Antworten zwischen den Zitatzeilen', { text: SHIPPED }, `${DATE} ${SHOP}:\n> dein Paket ist unterwegs.\n\nDREI: Super, wann genau?\n\n> Nina\n\nBis bald`],
+  ['H2 Outlook-Kopf mit Namen aus dem Adressbuch', { text: SHIPPED }, `DREI: Danke!\n\nVon: Mein Lieblingsladen <${BOX}>\nGesendet: Dienstag, 24. November 2026 12:00\nAn: Erika Privat <erika@kunde.example>\nBetreff: Re: Frage zur Lieferung\n\ndein Paket ist unterwegs.`],
+]) {
+  test(`Reviewer ${name}: die Kundenmail bleibt, Internes nicht`, async (t) => {
+    const mails = thread({ text: 'EINS: Wo ist mein Paket?' }, INTERNAL, { from: SHOP, to: ERIKA, ...ours }, { text: reply });
+    for (const own of Object.values(OWN)) {
+      const { r, body } = await draft(t, mails, own);
+      for (const w of ['EINS', 'ZWEI', 'DREI']) assert.equal(count(body, w), 1, `${w}\n${body}`);
+      assert.doesNotMatch(body, /Einkaufspreis/);
+      assert.match(r.json.zitatHinweis, /^1 Nachricht fehlt: /);
+    }
+  });
+}
+test('Reviewer, Gegenproben: fremder Name, Betreff, Link oder unmarkierter Text im Zitat hält die Mail weiter draußen', async (t) => {
+  for (const reply of [`${DATE} ${SPED}:\n> dein Paket ist unterwegs.\n> Nina`, `${DATE} Spedition Muster\n<dispo@spedition.example>:\n> dein Paket ist unterwegs.\n> Nina`, `Von: ${SHOP}\nGesendet: Dienstag, 24. November 2026 12:00\nBetreff: Einkaufspreis siebzig <${BOX}>\n\ndein Paket ist unterwegs.\nNina`,
+    `> Nina <https://intern.example/kalkulation>`, `${DATE} ${SHOP}:\n${PRICE}\n> Nina`]) {
+    const mails = thread(INTERNAL, { from: SHOP, to: ERIKA, text: SHIPPED }, { from: SHOP, to: ERIKA, text: `VIER: siehe unten\n\n${reply}` }, { text: DREI });
+    const { body } = await draft(t, mails, OWN.text);
+    assert.doesNotMatch(body, /VIER|Einkaufspreis|dispo|intern\.example/, reply);
+    assert.match(body, /DREI/);
+  }
+});
+test('Reviewer H5: Fehlt ausgerechnet die beantwortete Mail, sagt der Hinweis das', async (t) => {
+  const mails = thread({ text: 'EINS' }, INTERNAL, { text: `DREI: Danke\n\n> ${PRICE}` });
+  const { r, body } = await draft(t, mails, OWN.text);
+  assert.doesNotMatch(body, /DREI/);
+  assert.match(r.json.zitatHinweis, /^ACHTUNG: Die beantwortete Mail fehlt im Verlauf/);
+});
 test('1: Zitat aus einem anderen Gespräch bleibt, wenn es vor der ersten internen Mail stand; auch wenn die Kundin es später wieder zitiert', async (t) => {
   const shopMail = `Am 20.11.2026 um 08:00 Uhr schrieb ${SHOP}:\n> BESTÄTIGUNG: Danke für Deine Bestellung 4711.`;
   const mails = thread({ text: `EINS: Frage dazu.\n\n${shopMail}` }, INTERNAL, { from: SHOP, to: ERIKA, text: ZWEI }, { text: `${DREI}\n\n> BESTÄTIGUNG: Danke für Deine Bestellung 4711.\nDas meine ich.` });
@@ -136,8 +173,9 @@ test('1: Zitat aus einem anderen Gespräch bleibt, wenn es vor der ersten intern
   assert.equal(count(body, 'BESTÄTIGUNG'), 2);
 });
 test('1: --replace lässt nichts anders wegfallen als das Anlegen (der alte Entwurf trägt dasselbe Zitat)', async (t) => {
-  const mails = thread({ text: 'EINS: Frage.\n\n> Meine Antwort\n> Zeile aus einem anderen Gespräch\n> Nina\nMehr dazu.' }, { from: SHOP, to: ERIKA, text: ZWEI }, { text: DREI });
-  for (const own of Object.values(OWN)) {
+  const full = thread({ text: 'EINS: Frage.\n\n> Meine Antwort\n> Nina\nanderen Gespräch' }, { from: SHOP, to: ERIKA, text: ZWEI }, { text: DREI });
+  const part1 = thread({ text: 'EINS: Frage.\n\n> Meine Antwort\n> Zeile aus einem anderen Gespräch\n> Nina\nMehr dazu.' }, { from: SHOP, to: ERIKA, text: ZWEI }, { text: DREI });
+  for (const own of Object.values(OWN)) for (const mails of [part1, full]) {
     const f = google({ mails });
     const a = await draft(t, mails, own, f);
     const b = await draft(t, mails, [...own, '--replace', a.r.json.nachrichtId], f);

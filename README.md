@@ -375,16 +375,16 @@ access-mail draft --from <postfach> --reply-to <mail-id> (--body … | --body-fi
     nicht beteiligt. Nie dabei: Papierkorb, Entwürfe, Bcc. Ein Verlauf mit einer Sicherheitsmail ist wie bisher ganz gesperrt.
     Ab der ersten solchen fehlenden Nachricht geht eine spätere nur mit, wenn jede Zeile in ihrem Zitat aus den geteilten
     Nachrichten belegt ist; sonst fehlt sie auch (verändertes Zitat, Weiterleitung, Zitat aus einem anderen Gespräch). Das ist
-    strenger als in der App: lieber eine Nachricht zu wenig als Internes beim Kunden. Geprüft wird nur Zitiertes, nicht, was
-    jemand selbst in eine Mail an alle geschrieben hat.
+    strenger als in der App: lieber eine Nachricht zu wenig als Internes beim Kunden. Geprüft wird nur Zitiertes
+    („>“-Zeilen, Köpfe, alles unter einem Outlook-Kopf oder einer Weiterleitung), nicht, was jemand selbst geschrieben hat.
   - *Jede Nachricht einmal:* Ihr Zitat am Ende fällt weg, wenn es ganz in älteren Nachrichten steht; sonst bleibt es.
   - *Fremder Inhalt* geht nur als maskierter Klartext mit, ohne Bilder und Anhänge.
   - *Länge:* höchstens 100.000 Zeichen und so viel, wie die App von einem Entwurf liest (Klartext rund 200.000 Bytes mit dem
     eigenen Text). Dann fehlen die ältesten, mit Hinweis im Entwurf; eine zu lange neueste ist gekürzt, ebenso mit Hinweis.
     Füllt schon der eigene Text die Lesegrenze, kommt kein Verlauf mit (`zitatGrund`).
   - *Nur eine Nachricht im Verlauf:* ihr Zitat mit Formatierung wie seit v1.13.0 (nächster Punkt).
-  - *Ausgabe:* `zitat: true/false`. `zitatHinweis` nennt, wie viele Nachrichten fehlen und warum; im Entwurf steht das nur bei
-    der Länge. Kennt ein Empfänger keine Nachricht des Verlaufs, entsteht der Entwurf ohne Verlauf (`zitat: false`, `zitatGrund`),
+  - *Ausgabe:* `zitat: true/false`. `zitatHinweis` nennt, wie viele Nachrichten fehlen und warum, und beginnt mit
+    „ACHTUNG“, wenn die beantwortete Mail selbst fehlt; im Entwurf steht das nur bei der Länge. Kennt ein Empfänger keine Nachricht des Verlaufs, entsteht der Entwurf ohne Verlauf (`zitat: false`, `zitatGrund`),
     ebenso, wenn nur der Bau scheitert. Ein Lesefehler bricht vor dem Schreiben ab (Exit 1).
 - **Zitat einer einzelnen Mail (seit v1.13.0):** wie eine normale Gmail-Antwort. HTML-Entwurf: zwei `<br>`, dann
   `<div class="gmail_quote">` mit der Zeile „On <Date> <From> wrote:“ und einem `<blockquote class="gmail_quote">` mit dem

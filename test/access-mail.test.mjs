@@ -189,7 +189,7 @@ test('Senden ist nicht erreichbar: kein Unterbefehl, keine Option, keine Anfrage
 test('access-mail schreibt im Code nur über createCheckedDraft, updateCheckedDraft und deleteCheckedDraft (kein gmailPost, kein PUT/DELETE, kein Senden)', () => {
   const ROOT = path.resolve(import.meta.dirname, '..');
   // Was src/mail aus gmail.js holt, steht hier als feste Liste: Jede weitere (schreibende) Funktion fällt auf
-  const GMAIL_ERLAUBT = ['configureGmailGuard', 'watchDraftWrites', 'createCheckedDraft', 'updateCheckedDraft', 'deleteCheckedDraft', 'checkedDraftId', 'draftExists', 'draftUnchanged', 'emailOf', 'GMAIL_COMPOSE', 'GMAIL_READONLY', 'gmailGet', 'headerOf', 'htmlToText', 'messageText', 'msgIdList'];
+  const GMAIL_ERLAUBT = ['configureGmailGuard', 'watchDraftWrites', 'createCheckedDraft', 'updateCheckedDraft', 'deleteCheckedDraft', 'checkedDraftId', 'draftExists', 'draftUnchanged', 'emailOf', 'GMAIL_COMPOSE', 'GMAIL_READONLY', 'gmailGet', 'headerOf', 'htmlToText', 'messageText', 'msgIdList', 'PART_MAX'];
   const dateien = [...fs.readdirSync(path.join(ROOT, 'src/mail')).map((f) => `src/mail/${f}`), 'bin/access-mail.mjs'];
   for (const d of dateien) {
     const src = fs.readFileSync(path.join(ROOT, d), 'utf8');
@@ -716,8 +716,8 @@ test('Reply-Zitat: HTML-Ausgangsmail → gmail_quote mit Attributzeile und ihrem
   assert.match(html, /<div class="gmail_quote"><div dir="ltr" class="gmail_attr">On Thu, 17 Dec 2026 09:15:00 \+0100 Erika Beispiel &lt;erika@kunde\.example&gt; wrote:<br><\/div><blockquote class="gmail_quote" style="margin:0 0 0 \.8ex;border-left:1px #ccc solid;padding-left:1ex">/);
   assert.match(html, /<p>Wo bleibt meine <b>Bestellung<\/b>\?<\/p>/);
   assert.doesNotMatch(html, /rechnung\.pdf/);
-  const voll = f.log.filter((c) => c.method === 'GET' && /messages\/htmlmail1$/.test(c.path) && c.q.format === 'full');
-  assert.equal(voll.length, 1, 'Ausgangsmail einmal mit format=full gelesen');
+  const voll = f.log.filter((c) => c.method === 'GET' && c.q.format === 'full').map((c) => c.path.split('/').slice(-2).join('/'));
+  assert.deepEqual(voll, ['threads/t-htmlmail1'], 'der Verlauf einmal mit format=full gelesen (S578), sonst nichts');
   assert.ok(!f.log.some((c) => /attachments/.test(c.path)), 'kein Anhang gelesen');
   assert.deepEqual([...new Set(scopesAngefragt(f).map((x) => x[1]))].sort(), [COMPOSE, READONLY].sort());
 });

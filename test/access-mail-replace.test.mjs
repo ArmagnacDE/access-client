@@ -555,7 +555,7 @@ test('Codex-Hinweis: weicht der alte Entwurf in Empfänger, Cc, Bcc oder Absende
 
 test('Codex-Hinweis: fehlt die Ausgangsmail im gelesenen Verlauf, wird weder angelegt noch ersetzt', async (t) => {
   for (const argv of [ANTWORT, ERSETZEN]) {
-    const f = mitEingriff(google({ mails: paar() }), (m, p, q) => (p === 'threads/t-1' && q.getAll('metadataHeaders').includes('To') ? antwort(200, { id: 't-1', messages: [] }) : undefined));
+    const f = mitEingriff(google({ mails: paar() }), (m, p, q) => (p === 'threads/t-1' && q.get('format') === 'full' ? antwort(200, { id: 't-1', messages: [] }) : undefined));
     const r = await call(runMail, argv, { fetchImpl: f, env: setup(t).env });
     assert.equal(r.code, 1);
     assert.match(r.err, /Verlauf: Antwort unvollständig/);

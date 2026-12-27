@@ -71,13 +71,21 @@ const datumOf = (m) => headerOf(m, 'Date') || (Number(m?.internalDate) > 0 ? new
 /** Kurzangaben eines Entwurfs, ohne Text. */
 export const draftSummary = (m) => ({ nachrichtId: m.id, an: headerOf(m, 'To') || null, cc: headerOf(m, 'Cc') || null, betreff: headerOf(m, 'Subject'), datum: datumOf(m) });
 
+/** Nachricht mit Kopfzeilen und jedem Textteil samt Inhalt? Große Teile liefert Gmail als Verweis (attachmentId), das ist kein Lesefehler. */
+const ganz = (m) => {
+  const teil = (p, d = 0) => (Array.isArray(p?.parts) ? d > 40 || p.parts.every((c) => teil(c, d + 1))
+    : !TEXT_TYPES.has(String(p?.mimeType).toLowerCase()) || !(p.body?.size > 0) || Boolean(p.body.data || p.body.attachmentId));
+  return Array.isArray(m.payload?.headers) && (isDraft(m) || teil(m.payload));
+};
+
 /**
- * Alle Nachrichten eines Verlaufs (nur Kopfzeilen) und die Entwürfe darin. `enthaelt`: ID einer Nachricht, die darin
- * liegen muss; fehlt sie, ist die Antwort unvollständig und „kein Entwurf“ nicht belegt.
+ * Alle Nachrichten eines Verlaufs (nur Kopfzeilen, mit `voll` samt Text) und die Entwürfe darin. `enthaelt`: ID einer
+ * Nachricht, die darin liegen muss; fehlt sie, ist die Antwort unvollständig und „kein Entwurf“ nicht belegt.
  */
-export async function threadDrafts({ token, mailbox, threadId, enthaelt = null, fetchImpl }) {
-  const t = await gmailGet({ token, mailbox, path: `threads/${threadId}`, params: { format: 'metadata', metadataHeaders: ['From', 'To', 'Cc', 'Subject', 'Date'] }, fetchImpl });
-  if (t.id !== threadId || !Array.isArray(t.messages) || t.messages.some((m) => typeof m?.id !== 'string' || !labelsKlar(m))
+export async function threadDrafts({ token, mailbox, threadId, enthaelt = null, voll = false, fetchImpl }) {
+  const params = voll ? { format: 'full' } : { format: 'metadata', metadataHeaders: ['From', 'To', 'Cc', 'Subject', 'Date'] };
+  const t = await gmailGet({ token, mailbox, path: `threads/${threadId}`, params, fetchImpl, ...(voll ? { timeoutMs: 60_000 } : {}) });
+  if (t.id !== threadId || !Array.isArray(t.messages) || t.messages.some((m) => typeof m?.id !== 'string' || !labelsKlar(m) || (voll && !ganz(m)))
     || (enthaelt != null && !t.messages.some((m) => m.id === enthaelt))) throw new AccessReadError('Verlauf: Antwort unvollständig');
   return { messages: t.messages, entwuerfe: t.messages.filter(isDraft).map(draftSummary) };
 }

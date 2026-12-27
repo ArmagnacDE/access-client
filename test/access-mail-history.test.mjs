@@ -134,7 +134,7 @@ const SHIPPED = 'ZWEI: Hallo Erika,\ndein Paket ist unterwegs.\nViele Grüße\nN
 const link = 'https://track.example/paket?id=123&lang=de';
 for (const [name, ours, reply] of [
   ['BL1 deutscher Gmail-Kopf mit Wochentag, Zitat gekürzt', { text: SHIPPED }, `DREI: Danke!\n\n${DATE} ${SHOP}:\n> dein Paket ist unterwegs.\n> Nina`],
-  ['BL1 Kopf vor der Adresse umgebrochen', { text: SHIPPED }, `DREI: Danke!\n\n${DATE} Shop Beispiel\n<${BOX}>:\n\n> dein Paket ist unterwegs.`],
+  ['BL1 Kopf vor der Adresse umgebrochen', { text: SHIPPED }, `DREI: Danke!\n\n${DATE} Mein Lieblingsladen\n<${BOX}>:\n\n> dein Paket ist unterwegs.\n> Nina`],
   ['H3 englischer und italienischer Kopf', { text: SHIPPED }, `DREI: Danke!\n\nIl giorno mar 24 nov 2026 alle ore 12:00 ${SHOP} ha scritto:\n> dein Paket ist unterwegs.\n>\n> On Tue, Nov 24, 2026 at 12:00 PM EST ${SHOP} wrote:\n> > Nina`],
   ['BL2 Link nur im HTML unserer Mail', { html: `<p>ZWEI: Hallo Erika,</p><p>hier die <a href="${link.replace('&', '&amp;')}">Sendungsverfolgung</a>.</p><p>Nina</p>` }, `DREI: Danke!\n\n${DATE} ${SHOP}:\n> hier die Sendungsverfolgung <${link}>.\n> Nina`],
   ['H1 Antworten zwischen den Zitatzeilen', { text: SHIPPED }, `${DATE} ${SHOP}:\n> dein Paket ist unterwegs.\n\nDREI: Super, wann genau?\n\n> Nina\n\nBis bald`],

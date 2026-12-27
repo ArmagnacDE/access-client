@@ -79,7 +79,6 @@ function splitQuotedLines(body) {
     // Kopf auch umgebrochen: „Am … schrieb Name“ ⏎ „<adresse>:“
     const wrapped = i > 0 && !quoted[i - 1] && HEAD_START.test(lines[i - 1]) && !HEAD_START.test(lines[i]) && /[:<>@]/.test(lines[i]) && REPLY_HEAD.test(`${lines[i - 1]} ${lines[i]}`);
     const reply = wrapped || (REPLY_HEAD.test(lines[i]) && /\d/.test(lines[i]));
-    if (wrapped) quoted[i - 1] = true;
     const next = lines.findIndex((l, k) => k > i && l.trim());
     if ((reply && !(next > 0 && /^\s*>/.test(lines[next]))) || FORWARD.test(lines[i]) || ORIGINAL_REPLY.test(lines[i]) || isOutlookHead(lines, i)) { quoted.fill(true, i); break; }
     if (reply) quoted[i] = true;

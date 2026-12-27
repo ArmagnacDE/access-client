@@ -618,7 +618,7 @@ Einstellungen, watch, Batch und Upload gibt es dort nicht, auch nicht auf wörtl
   `CODE_MAIL_SENDERS` exportiert das Paket nicht mehr (die Hülle des Aufrufers tut es); neu `SEND_BLOCKED_DEFAULT`,
   `gmailGuardConfig()`.
 - `gmail`: `readPortalCodeMails` verlangt `codeMailSenders` als Pflichtparameter.
-- behoben (nach v1.20.0) Entwürfe, deren Entwurfs-ID die Form `s:<Ziffern>` hat, lassen sich löschen und ersetzen, auch über den
+- behoben (v1.20.1) Entwürfe, deren Entwurfs-ID die Form `s:<Ziffern>` hat, lassen sich löschen und ersetzen, auch über den
   Mail-Entwurfsdienst (Client und Dienst brauchen beide diese Version). Vorher meldete `findDraft` fälschlich „anderer Verlauf“.
   Eine Entwurfs-ID in unbekannter Form hat jetzt eine eigene Meldung; Nachrichten- und Verlaufs-IDs unverändert streng (S582)
 - neu (v1.20.0) `access-read drive quota`: Limit, Belegung und freier Platz bei Google, nur lesend (H480 a)

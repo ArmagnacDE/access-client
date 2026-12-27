@@ -611,12 +611,10 @@ Einstellungen, watch, Batch und Upload gibt es dort nicht, auch nicht auf wörtl
   `CODE_MAIL_SENDERS` exportiert das Paket nicht mehr (die Hülle des Aufrufers tut es); neu `SEND_BLOCKED_DEFAULT`,
   `gmailGuardConfig()`.
 - `gmail`: `readPortalCodeMails` verlangt `codeMailSenders` als Pflichtparameter.
-- neu (nach v1.18.0) Löschen: 421 heißt immer „evtl. gelöscht“, auch mit Fehler-JSON; Mail-Entwurfsdienst: Verbindungsabbruch zu
+- neu (v1.19.0) Löschen: 421 heißt immer „evtl. gelöscht“, auch mit Fehler-JSON; Mail-Entwurfsdienst: Verbindungsabbruch zu
   Gmail als 502, Zeitgrenze als 504 statt „interner Fehler“ (S573)
-- neu (nach v1.18.0) Mail-Entwurfsdienst: 3xx und 421 von Gmail als 502 mit dem Status statt „interner Fehler“, beim Löschen statt
+- neu (v1.19.0) Mail-Entwurfsdienst: 3xx und 421 von Gmail als 502 mit dem Status statt „interner Fehler“, beim Löschen statt
   der rohen Antwort; `access-mail` nennt den Status (S569)
-- neu (v1.19.0) Mail-Entwurfsdienst: 307, 308 und 421 von Gmail werden 502 mit Grund (S569), Verbindungsabbruch 502, Zeitgrenze 504
-  statt 500 (S573); Löschen ohne Dienst: 421 heißt immer „evtl. gelöscht … NICHT wiederholen“ (S573)
 - neu (v1.18.0) `access-mail draft`: nach dem Absenden immer Exit 1 mit „NICHT wiederholen“, Exit 2 und 3 nur davor (S361);
   Entwürfe gehen mit genau einer Anfrage raus, auch bei 307, 308 und 421 (S566)
 - neu (v1.17.0) Mail-Entwurfsdienst `mail-draft-service` und Client `access-client/mail-service` (S560); `getDelegatedToken` mit `ACCESS_MAIL_SERVICE` für Gmail-Scopes nur noch Platzhalter (abschaltbar nur im Dienst: `viaMailService: false`); neu `serviceDraftsGet`, `serviceDraftDelete` in `gmail` (nur für den Dienst).
